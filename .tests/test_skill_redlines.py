@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SCRIPT_PATH = REPO_ROOT / "scripts" / "check_skill_redlines.py"
+SCRIPT_PATH = REPO_ROOT / ".scripts" / "check_skill_redlines.py"
 
-sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / ".scripts"))
 import check_skill_redlines as redlines  # noqa: E402
 
 

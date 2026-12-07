@@ -29,6 +29,21 @@
 
 如果用户已经提供了足够的上下文，直接开始，不要过度询问。
 
+### 存量文档整理（老项目文档杂乱时）
+
+当已有项目不仅缺少 harness 约定文件，而且既有文档分散、重复、命名混乱或混杂过程记录时，不直接强删或原地覆写，按以下五步先理顺再补全：
+
+1. **只读盘点**：列出全量文档树，记录每份文件的用途与最后修改时间；本步不移动、不删除任何文件。
+2. **五类角色归类**（映射到 harness 的「现态 vs 索引库」边界）：
+   - **入口/索引（Catalog）**：项目导航与目录类文件 → 汇入 `<AI_ENTRY>.md` 或对应 `registry.md`；
+   - **现态契约（Contract）**：架构、接口、测试、可观测性等有效约束 → 迁入 `docs/design/`、`docs/evaluation.md`、`docs/observability.md`、`docs/testing.md`、`docs/ssot-registry.md`；
+   - **稳定规范/模板（Factory）**：跨迭代复用的编码规范、检查规则与模板 → 归入对应规范文档或模板目录；
+   - **运行/过程产物（Product）**：排障结论提炼后入 `docs/debugging/records/`、周期快照入 `docs/evolution/reports/`；一次性实施计划、验收流水、临时 `.log` 不常驻 `docs/`；
+   - **失效/重复（Dead）**：已被替代或重复拷贝的旧文档 → 确认无活跃引用后删除（交给 Git 留档）或按项目要求暂移归档。
+3. **排查内外引用**：迁出或删除任何文件前，检查仓库内 Markdown 链接、脚本/CI/配置文件里的硬编码路径及符号链接；对于仓库外部消费者（其他仓库、定时任务、外部文档链接等），向用户确认。存在活跃引用时，保持原位或在同一变更中同步更新全部引用。
+4. **迁移映射表确认**：向用户展示「原路径 → 目标路径 → 角色 → 发现的引用」清单，获批后再执行迁移（在大小写不敏感文件系统上注意规避同名大小写覆盖）。
+5. **走查验收**：迁移与补全完成后执行下方的 [第四步：冷启动 Walk Test](#第四步冷启动-walk-test无记忆走查)。
+
 ## 第二步：创建或补全目录结构
 
 **新项目**：完整创建以下约定文件和目录结构。
@@ -51,6 +66,8 @@ harness 只负责创建以下约定文件，其余目录结构由语言 referenc
 │   ├── observability.md      # 应用 templates/observability.md 生成
 │   ├── testing.md            # 应用 templates/testing.md 生成（单元测试指南）
 │   └── ssot-registry.md      # 应用 templates/ssot-registry.md 生成
+├── scripts/
+│   └── check_docs.py         # 复制自 harness/scripts/check_docs.py（零依赖文档断链与索引一致性门禁）
 ├── <AI_ENTRY>.md             # 应用 templates/ai-entry.md 生成（CODEBUDDY.md / CLAUDE.md / AGENTS.md）
 └── README.md                 # 应用 templates/README.md 生成
 ```
@@ -131,3 +148,15 @@ docs/design/
 ```
 
 拆分时机：单个 spec 文件超过 1000 行，或模块内出现明显独立的子职责，就应考虑拆分。`README.md` 作为父模块总览，只描述整体边界和子模块划分，不重复子模块的细节。
+
+## 第四步：冷启动 Walk Test（无记忆走查）
+
+初始化、增量补全或存量文档整理完成后，模拟一个**零记忆 Agent** 从仓库根目录冷启动走查，逐项确认：
+
+1. **两跳定位**：从 `<AI_ENTRY>.md` 出发，能否在入口文件 + 最多 2 次读取内回答「项目是什么、当前 `project-stage` 是哪一档、设计 / 验证 / 排障 / 进化各自去哪看」？
+2. **路由与正文分离**：`<AI_ENTRY>.md` 和各 `registry.md` 是否保持精简导航，未夹带单篇排障细节、批次流水或大段规范正文？
+3. **唯一信源**：同一条契约或规范是否在多处重复拷贝？若有，保留唯一信源，其余改为相对链接。
+4. **链接与索引闭环（可执行校验）**：运行 `python3 scripts/check_docs.py`（返回退出码 `0`），确认 `<AI_ENTRY>.md` 与 `docs/` 内所有相对链接可解析、`docs/debugging/records/` 与 `docs/evolution/reports/` 无漏登记孤儿文件、入口文件未泄露单篇记录且未超行数上限。
+5. **验证入口可执行**：`docs/evaluation.md` 与 `docs/testing.md` 登记的命令是否指向真实存在的脚本或构建目标？
+
+走查发现问题时，**直接调整结构**（拆文件、补链接、删重复），不要通过在入口文件里追加解释文字来掩盖结构缺陷。

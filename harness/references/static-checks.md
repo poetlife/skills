@@ -24,7 +24,7 @@
 |------|----------|----------|----------|
 | **第一层：主流 linter 内置（优先）** | 格式、惯用法、import 黑名单、**带类型信息的标识符/函数调用/类型构造黑名单**、豁免规范校验 | **无条件优先用内置**，零定制构建成本，且自带 IDE 实时提示与缓存 | Go `depguard` + `forbidigo`（禁 `context.Background` / `os.Getenv` / `&http.Client{}`）+ `nolintlint`；TS ESLint `no-restricted-*`；Python `ruff` |
 | **第二层：单包/单文件自定义语义（插件备选）** | 内置规则表达不了，但仅凭**单个包/文件**的 AST 或类型信息即可判定（如特定语法节点、同包内数据流溯源） | **不需要 IDE 实时提示时，先放进仓库统一自研检查器并标为“插件备选”**，避免过早承担定制 linter 二进制/插件的分发与 IDE 配置成本；当需要 **IDE 实时标红 / `--fix` / 精确类型推导** 时，再迁入 linter 插件（如 `golangci-lint custom`、ESLint plugin） | 禁止裸 `go` 关键字；同包内缓存键命名空间溯源 |
-| **第三层：跨模块 / 全局 / 非目标语言工件（永久自研）** | 需要跨多模块建全局索引、自顶向下反向校验下游调用方，或检查非目标语言文件（`.proto` / SQL DDL / YAML） | **永久归仓库自研检查器**——主流 linter 通常按单模块/单包自底向上分析且只处理单一语言，结构上无法承载 | `.proto` 协议规范、SQL DDL 列宽/命名、跨模块 RPC 注册与实现完备性、跨包配置热读验证、目录白名单 |
+| **第三层：跨模块 / 全局 / 非目标语言工件（永久自研）** | 需要跨多模块建全局索引、自顶向下反向校验下游调用方，或检查非目标语言文件（`.proto` / SQL DDL / YAML / Markdown） | **永久归仓库自研检查器**——主流 linter 通常按单模块/单包自底向上分析且只处理单一语言，结构上无法承载 | `.proto` 协议规范、SQL DDL 列宽/命名、跨模块 RPC 注册与实现完备性、跨包配置热读验证、目录白名单、文档断链与索引一致性 |
 
 ### 何时下沉为静态检查
 
@@ -107,6 +107,11 @@
   - 存储与幂等契约（如回执表禁裸 `op_id` 单列主键、列宽上限、留存清理时间列与索引）。
 - **可观测性与错误链红线守护**：[`docs/observability.md`](../templates/observability.md) 中的上下文与错误链约定，尽可能在 L0 拦截（禁新造根 context、禁裸起后台协程、禁无 ctx 构造 HTTP 请求、业务路径禁无 ctx 日志、启用 `errorlint` 拦截丢 `%w` 或用 `==` 比较包装错误导致业务拒绝被吞成 500）。
 - **跨工件配置漂移拦截**：对照 [`docs/debugging/registry.md`](../templates/debugging-registry.md) 中反复出现的配置/部署坑，把“拼错不会报错、只会静默降级”的跨工件契约下沉为第三层规则（如服务配置 YAML 中的下游 callee 名 ↔ 协议生成物真实服务名、部署模板 schema/渲染校验）。
+- **文档断链与索引一致性守门**：直接复用 harness 内置的零外部依赖脚本 [`../scripts/check_docs.py`](../scripts/check_docs.py)（复制到项目 `scripts/check_docs.py` 并接入 `make lint` / `make check`），运行 `python3 scripts/check_docs.py [--max-entry-lines 200] [--json]`，内置四条硬规则与空扫描保护（`exit 2`）：
+  - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断；
+  - `docs/registry-orphan`：校验 `docs/debugging/records/*.md` 与 `docs/debugging/registry.md`、`docs/evolution/reports/*.md` 与 `docs/evolution/registry.md` 双向一致，拦截未登记的孤儿文件；
+  - `docs/entry-leaks-record`：拦截 `<AI_ENTRY>.md` 直接链接单篇 record/report（守住“单篇不上主索引”边界）；
+  - `docs/entry-bloat`：校验 `<AI_ENTRY>.md` 行数不超过 `--max-entry-lines` 上限（默认 200，`0` 关闭），防止入口路由膨胀为正文大杂烩。
 - **对话纠偏与排障分流**：
   - 个案行为错误 → 沉淀为 **L1 单测 / 集成 / 黑盒验证**（见 [evaluation.md](evaluation.md)）；
   - 共性结构反模式 → 沉淀为 **L0 静态检查规则**，从根源消灭整类错误。
@@ -122,3 +127,4 @@
 | 单包语义红线 | 二层：统一检查器（**插件备选**） | 禁止裸 `go` 关键字；同包内缓存键必须溯源到统一命名空间构造函数 | `//<proj>check:allow <rule-id> <原因>`（需 IDE 提示时再迁入插件） |
 | 协议 / DDL / 跨模块契约 | 三层：统一检查器（永久自研） | 禁黑盒 JSON/Any、禁金融浮点、DDL 列宽一致、跨模块 RPC 注册与实现完备、跨包配置热读验证 | 棘轮基线（stale 报错）+ 规则目录 `-docs-check` |
 | 生成物同步 | 生成物门禁：`fmt-check` / `gen-check` / `wire-check` | 工具版本校验 + 重新生成 + `git diff --exit-code` | 纳入统一 `make check` |
+| 文档与索引一致性 | 三层：`scripts/check_docs.py`（零依赖 Python，内置于 harness） | `docs/broken-link`、`docs/registry-orphan`、`docs/entry-leaks-record`、`docs/entry-bloat` | 纳入 `make lint` / `make check`，支持 `--json` 与空扫描保护（`exit 2`） |
