@@ -102,19 +102,26 @@ formatters:
 | **分层与 SSOT 入口** | `depguard` + `forbidigo` | `entity` 禁依赖 ORM/pb/RPC 框架、跨服务模型隔离、禁绕开统一启动器/错误包/密码哈希包 | 分层腐化、绕开公共安全与拦截链 |
 | **受控并发与裸构造** | `tools/<proj>check`（AST） | 禁裸 `go`（强制带 recover/trace 封装）、禁 `&http.Client{}` / `new(http.Client)` 零值构造 | 协程 panic 崩进程、绕开出站监控 |
 | **同包数据流溯源** | `tools/<proj>check`（AST） | 跨服 `New*ClientProxy` 必挂统一 `ClientOptions()`；Redis 键/频道参数必溯源到命名空间构造函数 | 漏出站 Filter、多环境 Redis 串键 |
-| **跨模块架构与死导出** | `tools/<proj>check` | `internal/` 一级目录白名单与层间单向依赖、非 `repo` 禁直连存储驱动、全仓不可达导出符号清理 | 平行中间层蔓延、死代码堆积 |
-| **跨工件契约一致性** | `tools/<proj>check` | proto 声明的 RPC 必有注册与实现（解析失败禁静默跳过）；配置 YAML 下游 callee ↔ 生成桩 `ServiceName`；热更配置字段必有运行期热读路径 | 调用落空、配置拼写漂移静默降级、假热更新 |
-| **存储与幂等 DDL** | `tools/<proj>check` / schema 检查 | 禁 `AUTO_INCREMENT` 与整数代理主键、禁物理外键、禁两列 key+JSON KV 表；幂等回执表禁裸 `op_id` 单列主键、限列宽、必带清理时间列与前导索引 | 分片/重建不可复现、跨租户串台、回执表无限膨胀 |
+| **跨模块架构与死导出** | `tools/<proj>check` | `internal/` 一级目录白名单与层间单向依赖、跨服务 RPC 依赖 DAG 白名单、非 `repo` 禁直连存储驱动、全仓不可达导出符号清理、单文件行数棘轮（新文件 ≤ 800 行） | 平行中间层蔓延、分布式单体循环耦合、AI 造巨石文件 |
+| **DB 事务与防放大** | `tools/<proj>check` | 禁只读默认事务/FOR SHARE、默认禁隐式/跨表事务、禁写事务尾部只读、**禁事务闭包内外部 IO**、禁读路径写锁、禁循环内读写/开事务/发 RPC、禁无 `LIMIT` `Find`、禁 `WHERE JSON_EXTRACT` | 连接池打满、行锁长尾雪崩、N+1 SQL 放大、全表扫描 |
+| **Redis 与缓存安全** | `tools/<proj>check` / `storagecheck` | 禁 `KEYS`/`SMEMBERS`/`HGETALL`/`LRANGE 0 -1`、写必显式 TTL、多键/Lua 共享 `{hash_tag}` 与 `KEYS[]`、禁循环 `WATCH` 与持 `WATCH` 外部 IO、缓存包必有失效路径且 `domain` 全局防重 | 大 Key 阻塞、僵尸 Key OOM、跨槽报错、缓存碰撞与写脏读 |
+| **无状态扩展与安全** | `tools/<proj>check` | 无状态服务禁 `Mutex+map`/`sync.Map` 与裸 `Ticker`、监控维度禁高基数键（`openid`/`op_id`/`order_id` 等）、禁无界 `io.ReadAll`、已发布错误码冻结不可变、推送事件名 SSOT 枚举化 | 多副本状态漂移、时序库基数爆炸、大响应体 OOM、客户端协议破坏 |
+| **跨工件契约一致性** | `tools/<proj>check` | proto 声明的 RPC 必有注册与实现（解析失败禁静默跳过）；配置 YAML 下游 callee 与超时预算上下界校验；热更配置字段必有运行期热读路径；禁绕过 `*.gen.json` 手写映射 | 调用落空、配置拼写漂移静默降级、假热更新、静态真源分叉 |
+| **游戏 DS / 场景桥** | `tools/<proj>check` | 热路径禁导入日志/遥测 SDK 或 stdout、CGO `//export` 禁同步 `Sleep`、DS 禁直连 DB/Redis 驱动、禁 `os.Exit`/`log.Fatal`/`signal.Notify` 或接管宿主信号框架 | 帧率抖动、阻塞 V8/主循环、存储凭据泄漏、绕过优雅排空 |
+| **存储与幂等 DDL** | `tools/<proj>check` / schema 检查 | 禁 `AUTO_INCREMENT`、单列整数 `id` 与分配型序号、禁物理外键、禁两列 key+JSON KV 表；幂等回执表禁裸 `op_id` 单列主键、限列宽、必带清理时间列与前导索引 | 分片/重建不可复现、跨租户串台、回执表无限膨胀 |
+
+> 高性能后台与游戏 DS 的完整规矩体系与 G0→G3 落位清单，分别见 [profile-high-perf-backend.md](profile-high-perf-backend.md) 与 [profile-game-ds.md](profile-game-ds.md)。
 
 ## 单元测试约定
 
 - **目录与命名**：遵循 Go 默认惯例，`*_test.go` 与被测文件同目录；测试对外契约优先使用外部测试包 `package foo_test`。
 - **依赖替换**：优先使用标准库 `testing` + Table Driven Tests（`t.Run`）；repo 依赖优先用包内 `Memory` 实现或测试内轻量 fake，避免重度 mock 框架。
 - **并发与缓存**：关键并发路径需跑 `go test -race ./...`；集成回归加 `-count=1` 避免命中测试缓存；需要真实外部存储的用例通过环境变量隔离专用测试库，并在文档中注明跳过条件。
+- **L1 运行期预算单测（高性能路径）**：高频读写接口通过轻量 GORM/DB callback 统计单次请求 SQL 数并设硬预算上限；游戏 DS 或编码热路径使用 `testing.AllocsPerRun` 锁死分配次数上限，防止性能退化。
 
-## 统一门禁入口（`Makefile`）
+## 统一门禁入口（`Makefile` 与并行 Hooks）
 
-推荐在根目录提供统一 `Makefile`，将格式化、生成物校验、静态门禁与测试收口为单一 `make check` 命令，供本地提交前与 CI 共用：
+推荐在根目录提供统一 `Makefile`，将格式化、生成物校验、静态门禁、非 Go 脚本测试与单元测试收口为单一 `make check` 命令，供本地提交前与 CI 共用。多模块大仓（`go.work`）推荐通过并行调度脚本（如 `scripts/run_gates.py`）并发跑各模块 `golangci-lint`（`--allow-parallel-runners`）与 `go list ./...`（`GOWORK=off` 验模块边界），在常用 `make` 入口静默启用 `.githooks`，并对改动门禁自身代码的提交强制执行墙钟耗时预算（如 `15s`）：
 
 ```makefile
 .PHONY: fmt fmt-check gen gen-check lint test check

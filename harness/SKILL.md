@@ -54,7 +54,7 @@ allowed-tools: Read, Write, Edit, Bash, Glob
 
 Git 存过程与历史，`docs/` 只存两类文档：
 
-1. **现态文档**（`<AI_ENTRY>.md`、`docs/design/`、`docs/observability.md`、`docs/evaluation.md`、`docs/testing.md`、`docs/ssot-registry.md`）：只描述系统当前契约与约束。禁止把实施计划、验收流水、单次评审复核、命令 `.log` 常驻提交到 `docs/`；更新一律**就地覆盖现态**，禁止文首堆叠批次流水；被替代旧文档直接**删除**，不留“历史参考”占位。
+1. **现态文档**（`<AI_ENTRY>.md`、`docs/design/`、`docs/observability.md`、`docs/evaluation.md`、`docs/testing.md`、`docs/ssot-registry.md`）：只描述系统当前契约与约束。禁止把实施计划、验收流水、单次评审复核、命令 `.log` 常驻提交到 `docs/`，也不在多处散文里手写易过期的数量快照（如规则/接口总条数）；更新一律**就地覆盖现态**，禁止文首堆叠批次流水；被替代旧文档直接**删除**，不留“历史参考”占位。
 2. **索引库**（`docs/debugging/`、`docs/evolution/`）：按需检索的 case 库。`<AI_ENTRY>.md` 只挂 `registry.md`，单篇不上主索引；`registry.md` 严格保持表格格式。
 
 ## 初始化与补全项目
@@ -82,7 +82,7 @@ Git 存过程与历史，`docs/` 只存两类文档：
 
 ## 静态门禁与架构护栏
 
-将文档里的架构分层、SSOT 唯一入口、可观测性红线、协议/Schema 契约、生成物一致性及文档断链/索引一致性下沉为构建期 **L0 静态门禁**，在运行测试前自动拦截结构性违规。执行前完整读取 [references/static-checks.md](references/static-checks.md)，按其中的三层分工边界（内置优先 → 插件备选 → 统一自研）、单一入口与规则 ID、棘轮基线（存量只减不增）、有因豁免（空原因与过期豁免直接报错）、守门器自测与一键 `check` 入口规范落地。
+将架构分层、SSOT、可观测性、协议/Schema、生成物、文档一致性及领域性能红线，按 **G0 类型 → G1 L0 静态 → G2 L1 预算单测 → G3 运行期巡检** 漏斗下沉为护栏。执行前读取 [references/static-checks.md](references/static-checks.md)（含三层分工、棘轮基线、AI 豁免审计与并行耗时预算）；高性能后台与游戏 DS 项目按需叠加 [references/profile-high-perf-backend.md](references/profile-high-perf-backend.md) 与 [references/profile-game-ds.md](references/profile-game-ds.md)。
 
 ## 开始排障
 
@@ -106,11 +106,11 @@ Git 存过程与历史，`docs/` 只存两类文档：
 
 ## 运行进化循环
 
-进化是跨周期长程任务：收集事实数据，形成分析快照，把证据充分的候选项路由到需求、缺陷、文档、回归 eval 或 skill 改进，实施后用可复跑的同口径验证脚本对比基线。运行前完整读取 [references/evolution.md](references/evolution.md)，按其中的状态机、证据门槛、程序化验证和恢复规则执行。
+进化是跨周期长程任务，含**运行期数据**与**修复提交门禁回顾（`daily-fix-gate-review`）**双轨闭环：收集事实形成快照，将证据充分的候选项路由至需求、缺陷、文档、回归 eval、G0/L0 门禁或 skill 改进，并按同口径脚本对比基线。运行前完整读取 [references/evolution.md](references/evolution.md)。
 
-- **看最近数据 / 形成报告**：执行收集与分析，生成周期报告并更新 registry。
-- **从报告提需求 / bug**：先查 registry 和外部系统去重，再生成工作项草稿（含回归 eval 与可复跑验证命令）；外部写入须用户确认。
-- **回看改进效果 / 继续 loop**：执行预先登记的可复跑验证命令对比基线，记录 `validated / ineffective / inconclusive`，并将已确认线上失败模式回流离线验证。
+- **看数据 / 形成报告**：执行运行期巡检或 24h 修复提交门禁缺口回顾，生成快照并更新 registry。
+- **提需求 / bug / 门禁**：查 registry 与外部系统去重，生成草稿（含回归 eval 与验证命令）；外部写入须确认。
+- **回看效果 / 继续 loop**：跑预先登记的验证命令对比基线，记为 `validated / ineffective / inconclusive`，并回流离线验证或 L0 门禁。
 
 不得跳过数据质量检查，也不得把一次失败或无证据的主观判断直接变成工作项。
 

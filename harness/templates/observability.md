@@ -50,12 +50,15 @@
 - 框架：<如 Micrometer / Prometheus client / statsd>
 - 命名规范：`<project>_<module>_<metric>_<unit>`
 - 必须暴露的基础指标：请求总数、错误率、响应延迟（P50/P99）
+- **禁止高基数维度红线**：严禁将无界标识（如 `user_id`、`openid`、`order_id`、`op_id`、`conn_id`、`session_id`、`trace_id`）放入指标 label/dimension，防止打爆时序库基数；高基数标识只写入 Trace Span 属性或结构化日志（推荐通过 L0 静态门禁守门）
 
 ## 链路追踪（Tracing）
 
 - 框架：<如 OpenTelemetry>
-- TraceID 传播：通过 HTTP Header `X-Trace-Id`
+- TraceID 传播：通过标准透传头（如 W3C `traceparent` 或 `X-Trace-Id`）
+- **错误语义统一口径**：严格区分「预期内业务拒绝」（如参数校验失败、权限不足、状态不允许——Span 保持 `OK` 并记录业务状态码属性）与「系统/传输故障」（超时、依赖不可用、未捕获异常——Span 标 `ERROR`）；跨服务与跨语言组件必须遵循同一口径，避免业务拒绝或发版切换污染告警与错误率
 
 ## 健康检查
 
-- 端点：`GET /health`，返回 `{"status": "ok"}`
+- 端点：`GET /health`（或 `/healthz`、`/readyz`），返回 `{"status": "ok"}`
+- 隔离与活性联动：高并发或有状态服务（如游戏 DS）的健康探针应与公网业务入口隔离，并联动主循环活跃时间戳（看门狗）以及时摘除卡死实例

@@ -63,9 +63,9 @@ Triggered by: "记住……", "帮我记录……", `/add-user-memory <content>`
 
 ### `harness`
 
-为项目搭建或修改骨架，并维护设计、需求验证（evaluation）、L0 静态门禁（含内置零依赖文档断链与索引一致性脚本 `harness/scripts/check_docs.py`）、排障、可观测性与持续进化（evolution）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（将初始验证目标及对话纠偏沉淀为可执行验证资产，按 `project-stage` 演进）以及线上数据驱动的持续进化闭环。
+为项目搭建或修改骨架，并维护设计、需求验证（evaluation）、G0→G3 分级门禁与 L0 静态护栏（含内置零依赖文档断链与索引一致性脚本 `harness/scripts/check_docs.py`、并行耗时预算元门禁与 AI 豁免增量审计）、排障、可观测性与双轨持续进化（运行期数据 + `daily-fix-gate-review` 修复提交门禁回顾）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（按 `project-stage` 演进）。
 
-支持技术栈：Go、Node.js/TypeScript、Python（详见 `harness/references/`）。
+支持技术栈：Go、Node.js/TypeScript、Python；支持可叠加领域架构画像：高性能后台（`profile-high-perf-backend.md`）、游戏高性能 DS（`profile-game-ds.md`）（详见 `harness/references/`）。
 
 Triggered by: "初始化项目"、"起一个架子"、"帮我搭个新项目"、"修改项目骨架"、"更新 harness"、"定义验证目标"、"形式化验收"、"搭建 eval"、"进化分析"、"harness"、"scaffold"、"init project"、"补全项目骨架".
 

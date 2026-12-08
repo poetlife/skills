@@ -14,6 +14,7 @@
 4. **目标目录**（默认当前目录）
 5. **AI 工具**（用于确定项目入口文件名，见下方规则）
 6. **项目阶段**（`project-stage`）。取值与默认规则见 [项目阶段](../SKILL.md#项目阶段)
+7. **领域架构画像（可选，可多选叠加）**：通用项目（默认）/ 高性能后台 / 游戏高性能 DS（有状态场景服）
 
 **已有项目的处理原则**：若目标目录已存在项目（有代码、配置或部分文档），先用 Glob/Read 扫描现状，识别哪些 harness 约定文件已存在、哪些缺失，然后**只补充缺失部分，不覆盖已有内容**。
 
@@ -82,7 +83,14 @@ harness 只负责创建以下约定文件，其余目录结构由语言 referenc
 | Node.js / TypeScript | [node-typescript.md](node-typescript.md) |
 | Python | [python.md](python.md) |
 
-静态门禁、架构边界守门、自定义检查器、棘轮基线与生成物一致性规范统一见 [static-checks.md](static-checks.md)。
+若项目属于高并发后台或游戏有状态场景服，在语言栈规范之上按需叠加对应**领域架构画像**（可多选组合）：
+
+| 架构画像 | Reference 文件 | 覆盖重点 |
+|----------|---------------|----------|
+| 高性能后台 | [profile-high-perf-backend.md](profile-high-perf-backend.md) | DB 事务与防 N+1 放大、Redis 集群与共享缓存、无状态横向扩展、平滑零空窗 DDL |
+| 游戏高性能 DS | [profile-game-ds.md](profile-game-ds.md) | 帧热路径零遥测/零分配、FFI 单向非阻塞、双维有界队列与配额退还、探针看门狗、首因断连锁存、确定性回放与故障注入 |
+
+静态门禁、G0→G3 落位漏斗、自定义检查器、并行耗时预算元门禁与生成物一致性规范统一见 [static-checks.md](static-checks.md)。
 
 ## 第三步：生成基础配置文件
 
