@@ -63,7 +63,7 @@ Triggered by: "记住……", "帮我记录……", `/add-user-memory <content>`
 
 ### `harness`
 
-为项目搭建或修改骨架，并维护设计、需求验证（evaluation）、G0→G3 分级门禁与 L0 静态护栏（含内置零依赖文档断链与索引一致性脚本 `harness/scripts/check_docs.py`、并行耗时预算元门禁与 AI 豁免增量审计）、排障、可观测性与双轨持续进化（运行期数据 + `daily-fix-gate-review` 修复提交门禁回顾）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（按 `project-stage` 演进）。
+为项目搭建或修改骨架，并维护设计、需求验证（evaluation，按需叠加 TLA+/Z3 形式化验证与内置零依赖对齐/正反双验脚本 `harness/scripts/formal_check.py`）、G0→G3 分级门禁与 L0 静态护栏（含内置零依赖文档断链与索引一致性脚本 `harness/scripts/check_docs.py`、并行耗时预算元门禁与 AI 豁免增量审计）、排障、可观测性与双轨持续进化（运行期数据 + `daily-fix-gate-review` 修复提交门禁回顾）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（按 `project-stage` 演进）。
 
 支持技术栈：Go、Node.js/TypeScript、Python；支持可叠加领域架构画像：高性能后台（`profile-high-perf-backend.md`）、游戏高性能 DS（`profile-game-ds.md`）（详见 `harness/references/`）。
 

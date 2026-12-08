@@ -22,8 +22,8 @@
 
 1. **单向发起原则（绝不反向回调脚本引擎）**：所有跨语言调用由逻辑主线程同步发起（下行 Push 非阻塞入队；上行按固定周期如 `5ms` 单 Buffer 批量 Pull），后台网络线程**严禁反向回调脚本 Runtime**（如 V8 `ThreadSafeFunction`），彻底消除跨 Runtime 锁竞争、线程安全漏洞与双向 GC 互引用。
 2. **FFI 导出入口严禁同步阻塞**：所有跨语言导出函数（如 `//export` / N-API 入口）顶层严禁调用 `Sleep`、同步网络/磁盘 IO 或无限等待锁（**G1**：`ds/no-ffi-blocking`），防阻塞主线程触发探针摘流或整房卡死。
-3. **批量打包跨越边界**：高频输入帧与控制事件按序号混打进单块二进制 Buffer 一次跨越 FFI，摊薄跨语言调用开销并严格保持因果序。
-4. **内存所有权彻底隔离**：跨边界数据按值拷入目标堆后立即释放过渡内存，双方 GC/分配器绝不长期持有对方堆指针。
+3. **锁内禁阻塞 IO**：持有互斥锁期间严禁执行网络读写、RPC 或阻塞通道发送（**G1**：`ds/no-io-under-lock`），防止慢连接或下游抖动拖死锁竞争路径。
+4. **批量打包跨越边界 & 内存/符号双向校验**：高频输入帧与控制事件按序号混打进单块二进制 Buffer 一次跨越 FFI；跨边界数据按值拷入目标堆后立即释放过渡内存，双方 GC/分配器绝不长期持有对方堆指针。建议用静态门禁锁死 C 胶水层单向 FFI 与内存释放配对（**G1**：`ds/cshim-safety`）以及原生导出符号与 C 绑定调用的双向对拍（**G1**：`ds/ffi-symbol-sync`）。
 
 ---
 
@@ -33,7 +33,7 @@
 |---|---|---|
 | **DS 零 DB/Redis 存储凭据** | 场景服直接暴露公网玩家流量，若持有 DB/Redis 凭据，单房被攻破会牵连全服数据；且 DS 直写容易引发跨玩家资产复制。所有持久化必须经内网权威后台 RPC 批量原子提交 | **G1**：`ds/no-direct-storage`（禁止 DS 模块导入任何 SQL/ORM/Redis 客户端或 DB 模型包） |
 | **禁劫持宿主进程生命周期** | 嵌入宿主运行时（或由统一编排器托管）的网络/原生层，严禁调用 `os.Exit`、`log.Fatal*`、`log.Panic*`、`signal.Notify*` 或拉起接管信号的服务器框架，避免绕过优雅排空与末次检查点存盘直接杀进程 | **G1**：`ds/no-process-hijack`、`ds/no-bootstrap-server` |
-| **故障隔离与带外上报** | 网络/RPC/管理协程边界必须统一 `recover` panic 并打印完整堆栈，释放并发槽位，再经带外 `fatal` 通道交由主逻辑决定踢单人还是整房优雅排空 | **G2**：Panic 注入单测（验证单请求/单连接 panic 不崩溃进程、不泄漏并发槽位） |
+| **故障隔离与带外上报** | 同进程动态库（如 c-shared）中任意未捕获 panic 会触发 `SIGABRT` 直接杀死整个宿主进程；所有协程入口与导出函数边界必须显式挂 `defer recover` 打印完整堆栈、释放并发槽位，再经带外 `fatal` 通道交由宿主优雅排空 | **G1**：`ds/goroutine-must-recover`；**G2**：Panic 注入单测（验证单请求/单连接 panic 不崩溃进程、不泄漏并发槽位） |
 
 ---
 
@@ -91,7 +91,7 @@
 
 ## Day 1 快速落地清单
 
-1. **先立 G1 五条硬门禁**：`no-hotpath-telemetry`、`no-direct-storage`、`no-process-hijack`、`no-bootstrap-server`、（若含 FFI）`no-ffi-blocking`。
+1. **先立 G1 核心硬门禁**：`no-hotpath-telemetry`、`no-direct-storage`、`no-process-hijack`、`no-bootstrap-server`、`no-io-under-lock`；（若含同进程 FFI/c-shared）叠加 `no-ffi-blocking`、`goroutine-must-recover`、`cshim-safety`、`ffi-symbol-sync`。
 2. **用 G0 锁死时钟与协议边界**：分离物理墙钟/游戏逻辑钟类型，稳定化关闭码枚举。
 3. **补齐四项 G2 核心回归**：队列双维有界+配额退还测试、首因断连锁存测试、有界非阻塞停机测试、Panic 槽位不泄漏测试。
 4. **按需叠加**：若 DS 同时直连自研后台微服务，叠加 [profile-high-perf-backend.md](profile-high-perf-backend.md) 守护后台与持久化链路。
