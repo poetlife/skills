@@ -53,7 +53,7 @@
 
 不要每加一条红线就复制一个独立的 `tools/*check` 二进制——超过 2–3 个后，目录遍历、忽略列表、豁免解析、基线读写与测试夹具必然出现多份拷贝与行为漂移（例如有的查 `cmd/` 有的不查、有的支持函数级豁免有的不支持、退出码不统一）。
 
-- **单一入口 + 共用基建**：所有自研规则收敛到一个命令行入口（如 `tools/<proj>check`），共用文件遍历、AST 解析缓存、豁免解析、棘轮基线、报告格式与退出码，支持按 `-group` / `-rule` 过滤、`-stats` 统计与 `-json` 输出。
+- **单一入口 + 共用基建**：所有自研规则收敛到一个命令行入口（如 `tools/<proj>check`，可编译最小骨架见 [`../examples/go-projcheck/`](../examples/go-projcheck/)），共用文件遍历、AST 解析缓存、豁免解析、棘轮基线、报告格式与退出码，支持按 `-group` / `-rule` 过滤、`-stats` 统计与 `-json` 输出。
 - **稳定规则 ID**：每条红线分配全局唯一的 `<domain>/<rule>` ID（一经发布不随意改名），作为过滤、豁免、基线、文档与统计的共同主键。
 - **规则目录自检与禁硬编码计数**：维护一份全仓规则总表（同时登记“内置 linter”与“自研检查器”承载的规则），并提供 `-list` / `-docs-check` 在 lint 中自动校验代码注册表与文档一致。**禁止在多处散文里手写易过期的数量快照**（如“共 33 条红线”），防止规则迭代后文档计数漂移。
 - **封装器展开与调用图双向台账（补齐高危面审计盲区）**：仅拦截底层原语调用（如 `.Transaction`）会被仓内 `txRunner`/`opreceipt` 等封装器绕过，形成盲区。对事务入口、跨服务 L2 写编排等高风险面，应静态展开封装器或包内调用图到**具体业务入口**，与集中台账文档（如 `docs/storage/mysql-tx.md` 或 L2 编排表）做双向一致性校验，并要求台账写明具体事故形态或绑定对抗测试/TLA+ 模型。
@@ -134,9 +134,10 @@
   - 安全与资金/账本收口（如禁业务层直调底层密码库、禁跨服务直连他域模型）；
   - 存储与幂等契约（如回执表禁裸 `op_id` 单列主键、列宽上限、留存清理时间列与索引）。
 - **可观测性与错误链红线守护**：[`docs/observability.md`](../templates/observability.md) 中的上下文与错误链约定，尽可能在 L0 拦截（禁新造根 context、禁裸起后台协程、禁无 ctx 构造 HTTP 请求、业务路径禁无 ctx 日志、启用 `errorlint` 拦截丢 `%w` 或用 `==` 比较包装错误导致业务拒绝被吞成 500）。
-- **跨工件配置漂移拦截**：对照 [`docs/debugging/registry.md`](../templates/debugging-registry.md) 中反复出现的配置/部署坑，把“拼错不会报错、只会静默降级”的跨工件契约下沉为第三层规则（如服务配置 YAML 中的下游 callee 名 ↔ 协议生成物真实服务名、部署模板 schema/渲染校验）。
+- **跨工件配置与跨语言契约漂移拦截**：对照 [`docs/debugging/registry.md`](../templates/debugging-registry.md) 中反复出现的配置/部署/跨仓坑，把“拼错不会报错、只会静默降级或线上才炸”的契约下沉为第三层规则——如服务配置 YAML 下游 callee ↔ 协议生成物真实服务名、**ORM 裸字符串查询列名 ↔ SQL DDL 对拍**、**跨语言/跨仓桥接命令双向对拍**（如 TS `cmd(svc, action)` ↔ Go `switch cmd.Action`）、定时清理器（Janitor）集中台账、部署模板 schema/渲染校验。
+- **重构后僵尸代码与裸错误棘轮**：除全仓死导出外，对服务内部接口新增「仅测试替身实现、生产零调用方法」与「注入后从未读取字段」检查（`dead/unused-internal-iface-method`、`dead/unread-service-field`），并配裸错误透传棘轮（禁无上下文裸返回 `ErrInvalidArgument` 或 `return err`）与常驻裸 `go` 顶层 `recover()` 兜底检查（`ctx/bare-go-must-recover`）。
 - **文档断链与索引一致性守门**：直接复用 harness 内置的零外部依赖脚本 [`../scripts/check_docs.py`](../scripts/check_docs.py)（复制到项目 `scripts/check_docs.py` 并接入 `make lint` / `make check`），运行 `python3 scripts/check_docs.py [--max-entry-lines 200] [--json]`，内置四条硬规则与空扫描保护（`exit 2`）：
-  - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断；
+  - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断（大型设计文档库建议进一步在自研检查器中校验反引号内带明确后缀的仓内路径如 `` `services/.../foo.go` ``，防大重构后设计文档路径大面积腐化）；
   - `docs/registry-orphan`：校验 `docs/debugging/records/*.md` 与 `docs/debugging/registry.md`、`docs/evolution/reports/*.md` 与 `docs/evolution/registry.md` 双向一致，拦截未登记的孤儿文件；
   - `docs/entry-leaks-record`：拦截 `<AI_ENTRY>.md` 直接链接单篇 record/report（守住“单篇不上主索引”边界）；
   - `docs/entry-bloat`：校验 `<AI_ENTRY>.md` 行数不超过 `--max-entry-lines` 上限（默认 200，`0` 关闭），防止入口路由膨胀为正文大杂烩。

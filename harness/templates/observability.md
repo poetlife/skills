@@ -57,6 +57,7 @@
 - 框架：<如 OpenTelemetry>
 - TraceID 传播：通过标准透传头（如 W3C `traceparent` 或 `X-Trace-Id`）
 - **错误语义统一口径**：严格区分「预期内业务拒绝」（如参数校验失败、权限不足、状态不允许——Span 保持 `OK` 并记录业务状态码属性）与「系统/传输故障」（超时、依赖不可用、未捕获异常——Span 标 `ERROR`）；跨服务与跨语言组件必须遵循同一口径，避免业务拒绝或发版切换污染告警与错误率
+- **调用方取消与长连接隔离**：统一错误中间件必须识别并透传调用方主动取消（`context.Canceled` / 框架取消码），禁止误升级为 `500` 或依赖不可用告警；长连接（WebSocket 等）禁止接入普通请求级 server trace filter（防连接存活时长占满慢榜并误标 `frustrated`），应拆分为按消息级（per-message）Span，并将正常断连/空闲超时（`EOF`/`net.ErrClosed`/`i/o timeout`）排除出 `ERROR`
 
 ## 健康检查
 
