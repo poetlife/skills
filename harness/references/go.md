@@ -17,6 +17,10 @@
   2. 禁为绕开 `Tx` 闭包而造塞满业务回调的大结构体 + 巨型 `switch` 分发器把同一条玩法撕裂在两层之间——默认按子域提供扁平强类型具象方法（轻路径为单条原子 SQL）；仅对确需跨表强一致的末位重路径，推荐采用 **`WithinTx(txCtx)` 轻量事务会话 + 窄关系型 DAO**（不引入 `storeTx` 一级缓存或延迟 `flush()`，通过私有 context key 透传会话与单调锁序守卫；窄 DAO 只操作目标列/表，禁止为改单字段加载整棵聚合子表树；并用 ORM `Before` Callback + 入口检查对嵌套事务、混传外层 `ctx` 逃逸出事务及 `txCtx` 传入未适配方法实现 **0ms 快速失败**）；
   3. 禁保留泛化 `Store.update` 事务壳诱发单表轻写顺带升级为重事务。
 - **大型仓储与持久化组件物理分层（纯契约父包 + 实现子包）**：小仓储可在同目录放 `api.go` / `mysql.go` / `memory.go`；大型多文件仓储与通用持久化组件（如 `repo/<domain>/`、`pkg/outbox/`）应物理拆分为三层——父包只放零驱动依赖的纯接口/DTO/纯 Go 引擎，`persist/`（或纯 SQL 组件 `mysql/`）子包闭环持久化实现（`*gorm.DB`/`gorm.ConnPool` 永不出实现子包且静态禁止 `service` 导入），`memory/` 子包闭环测试实现（跟随真实存储语义，不与持久化层强绑内部 `tx` 抽象；全局锁序等纯 Go 不变量守卫应抽至共享子包如 `lockorder/` 由 `persist/` 与 `memory/` 共用，避免内存单测漏过锁序违例）。同库协作仓储（如业务仓储与账本/发件箱）在 `cmd/server/` 装配期直接注入，绝不经 `api.go` 或 `service` 透传连接句柄。
+- **包入口文件约定（类 Rust `mod.rs` 导航面）**：多文件 Go 包应固定一个一眼可读的入口文件，让人和 AI 打开目录只需先读这一个文件即可掌握包职责、必选依赖与对外契约，避免结构体/构造器散落各处或把大段实现堆进入口文件（单文件可看完的小包如 `<150` 行不强拆；入口包注释只写职责与不变量，**不手抄易过期的本包文件名列表**）：
+  - `internal/service/` 及 `internal/service/<subdomain>/` → **`service.go`**：放包注释、核心 `Service` 结构体、必选依赖构造器 `New(...)` 与对外入口声明；多文件包的具体业务流程拆入同包领域文件（如 `transfer.go`、`step.go`、`metrics.go`）；
+  - `internal/repo/<domain>/` → **`api.go`**：放包注释（存储边界与不变量）、零驱动依赖的纯接口契约、DTO 与哨兵错误；
+  - `internal/repo/<domain>/{persist,memory}/` → **`impl.go`**：放实现结构体 `Store`、构造器 `New(...)` 与编译期接口断言 `var _ domain.Store = (*Store)(nil)`。
 
 > 可编译参考工程：四层骨架/子包/续跑/维护门禁见 [`../examples/go-service-arch/`](../examples/go-service-arch/)；真实 GORM `WithinTx` 防逃逸与泛型键集翻页 `ScanPages` 见 [`../examples/go-gorm-patterns/`](../examples/go-gorm-patterns/)；单一入口 AST 检查器骨架见 [`../examples/go-projcheck/`](../examples/go-projcheck/)。
 
