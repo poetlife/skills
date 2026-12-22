@@ -5,10 +5,11 @@
 并接入 make lint / make check / pre-commit，也可在初始化/补全后的冷启动 Walk Test 中直接运行。
 
 检查规则：
-- docs/broken-link        : 入口文件、README.md 与 docs/**/*.md 中的本地相对 Markdown 链接无法解析
-- docs/registry-orphan    : docs/debugging/records/*.md 或 docs/evolution/reports/*.md 未在对应 registry.md 登记
-- docs/entry-leaks-record : 项目入口文件（CODEBUDDY.md / CLAUDE.md / AGENTS.md）直接链接了单篇 record/report
-- docs/entry-bloat        : 项目入口文件行数超过 --max-entry-lines 上限（默认 200，设为 0 关闭）
+- docs/broken-link          : 入口文件、README.md 与 docs/**/*.md 中的本地相对 Markdown 链接无法解析
+- docs/broken-backtick-path : 现态文档中反引号引用的仓内文件路径（含 `{a,b}.ext` 花括号展开）不存在
+- docs/registry-orphan      : docs/debugging/records/*.md 或 docs/evolution/reports/*.md 未在对应 registry.md 登记
+- docs/entry-leaks-record   : 项目入口文件（CODEBUDDY.md / CLAUDE.md / AGENTS.md）直接链接了单篇 record/report
+- docs/entry-bloat          : 项目入口文件行数超过 --max-entry-lines 上限（默认 200，设为 0 关闭）
 
 退出码：
 - 0: 全部通过
@@ -43,6 +44,36 @@ LEAK_PREFIXES = ("docs/debugging/records/", "docs/evolution/reports/")
 MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+\"[^\"]*\")?\)")
 INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+
+MAX_BRACE_EXPANDED_PATHS = 64
+BACKTICK_FORBIDDEN_CHARS = set(" \t\r\n*<>$[]()|?;\"'")
+BACKTICK_PATH_EXTENSIONS = {
+    ".go",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".py",
+    ".rs",
+    ".java",
+    ".kt",
+    ".c",
+    ".h",
+    ".cpp",
+    ".cc",
+    ".hpp",
+    ".proto",
+    ".sql",
+    ".md",
+    ".yaml",
+    ".yml",
+    ".json",
+    ".toml",
+    ".sh",
+}
+HISTORICAL_SNAPSHOT_PREFIXES = ("docs/debugging/records/", "docs/evolution/reports/")
 
 
 @dataclass
@@ -103,6 +134,99 @@ def resolve_local_target(source_file: Path, target: str) -> Path:
     return (source_file.parent / unquoted).resolve()
 
 
+def expand_brace_pattern(pattern: str, limit: int = MAX_BRACE_EXPANDED_PATHS) -> list[str] | None:
+    """递归展开平衡花括号集合（如 `dir/{a,b}/{c,d}.go`）；跳过单选项占位符、空选项与嵌套花括号。"""
+    open_idx = pattern.find("{")
+    if open_idx < 0:
+        if "}" in pattern:
+            return None
+        return [pattern]
+    close_idx = pattern.find("}", open_idx + 1)
+    if close_idx < 0:
+        return None
+    inner = pattern[open_idx + 1 : close_idx]
+    if not inner or "{" in inner:
+        return None
+    opts = [opt.strip() for opt in inner.split(",")]
+    if len(opts) < 2 or any(not opt for opt in opts):
+        return None
+
+    prefix = pattern[:open_idx]
+    suffix = pattern[close_idx + 1 :]
+    results: list[str] = []
+    for opt in opts:
+        remaining = limit - len(results)
+        if remaining <= 0:
+            return None
+        sub = expand_brace_pattern(prefix + opt + suffix, remaining)
+        if sub is None:
+            return None
+        results.extend(sub)
+        if len(results) > limit:
+            return None
+    return results
+
+
+def parse_single_backtick_repo_path(raw: str, valid_top_dirs: set[str]) -> str | None:
+    """校验单条已展开反引号文本是否明确指向仓内具体相对文件路径。"""
+    if not raw or any(ch in BACKTICK_FORBIDDEN_CHARS for ch in raw) or "{" in raw or "}" in raw or "," in raw:
+        return None
+    if SCHEME_RE.match(raw):
+        return None
+
+    candidate = raw.split("#", 1)[0]
+    if ":" in candidate:
+        candidate = candidate.split(":", 1)[0]
+    if not candidate or candidate.startswith("/") or "\\" in candidate:
+        return None
+
+    parts = Path(candidate).parts
+    if len(parts) < 2 or ".." in parts:
+        return None
+    if parts[0] not in valid_top_dirs:
+        return None
+
+    ext = Path(candidate).suffix.lower()
+    if ext not in BACKTICK_PATH_EXTENSIONS:
+        return None
+    return Path(*parts).as_posix()
+
+
+def extract_backtick_repo_paths(text: str, valid_top_dirs: set[str]) -> list[tuple[int, str, str]]:
+    """提取正文中非代码块的行内反引号仓内文件路径（含 `{a,b}.ext` 展开），返回 (line_no, raw_expr, expanded_path)。"""
+    results: list[tuple[int, str, str]] = []
+    if not valid_top_dirs:
+        return results
+
+    for line_no, line in iter_lines_outside_fences(text):
+        for match in INLINE_CODE_RE.finditer(line):
+            raw = match.group(0)[1:-1].strip()
+            if not raw or any(ch in BACKTICK_FORBIDDEN_CHARS for ch in raw) or "..." in raw:
+                continue
+            if "{" in raw or "}" in raw:
+                expanded = expand_brace_pattern(raw, MAX_BRACE_EXPANDED_PATHS)
+                if not expanded:
+                    continue
+            else:
+                if "," in raw:
+                    continue
+                expanded = [raw]
+            for item in expanded:
+                parsed = parse_single_backtick_repo_path(item, valid_top_dirs)
+                if parsed is not None:
+                    results.append((line_no, raw, parsed))
+    return results
+
+
+def collect_top_level_dirs(root: Path, skip_dirs: set[str]) -> set[str]:
+    """收集项目根目录下实际存在的非隐藏一级目录名，用于反引号路径低误报锚定。"""
+    dirs: set[str] = set()
+    for child in root.iterdir():
+        if child.is_dir() and not child.name.startswith(".") and child.name not in skip_dirs:
+            dirs.add(child.name)
+    return dirs
+
+
 def collect_target_files(root: Path, skip_dirs: set[str]) -> tuple[list[Path], list[Path]]:
     """收集需要检查的入口文件列表与全量目标 Markdown 文件列表。"""
     entry_files: list[Path] = []
@@ -134,6 +258,7 @@ def check_project(
     *,
     max_entry_lines: int = 200,
     skip_dirs: set[str] | None = None,
+    check_backtick_paths: bool = True,
 ) -> tuple[dict[str, object], list[Violation], str | None]:
     """执行全套文档门禁检查，返回 (摘要, 违例列表, 工具错误信息)。"""
     if not root.is_dir():
@@ -153,7 +278,10 @@ def check_project(
 
     violations: list[Violation] = []
     links_checked = 0
+    backtick_paths_checked = 0
     resolved_links_by_file: dict[Path, set[Path]] = {}
+    valid_top_dirs = collect_top_level_dirs(root, skip) if check_backtick_paths else set()
+    root_resolved = root.resolve()
 
     # 1. 入口体量检查（docs/entry-bloat）
     if max_entry_lines > 0:
@@ -217,6 +345,33 @@ def check_project(
 
         resolved_links_by_file[md_file.resolve()] = resolved_set
 
+        # 2b. 现态文档反引号仓内路径检查（docs/broken-backtick-path，含 `{a,b}.ext` 展开；跳过历史快照）
+        if check_backtick_paths and not any(rel_file.startswith(p) for p in HISTORICAL_SNAPSHOT_PREFIXES):
+            for line_no, raw_expr, expanded_path in extract_backtick_repo_paths(text, valid_top_dirs):
+                backtick_paths_checked += 1
+                candidate = (root / expanded_path).resolve()
+                try:
+                    candidate.relative_to(root_resolved)
+                except ValueError:
+                    continue
+                if not candidate.exists():
+                    if "{" in raw_expr:
+                        detail = f"反引号路径引用 `{raw_expr}` 失效（展开项 `{expanded_path}` 不存在）"
+                    elif raw_expr != expanded_path:
+                        detail = f"反引号路径引用 `{raw_expr}` 失效（路径 `{expanded_path}` 不存在）"
+                    else:
+                        detail = f"反引号路径引用 `{raw_expr}` 不存在"
+                    violations.append(
+                        Violation(
+                            rule_id="docs/broken-backtick-path",
+                            file=rel_file,
+                            line=line_no,
+                            target=expanded_path,
+                            message=detail,
+                            hint="同步更新重构后的仓内文件路径，或移除已删除文件的过时引用",
+                        )
+                    )
+
     # 3. 索引库双向一致性检查（docs/registry-orphan）
     for registry_rel, records_rel in REGISTRY_SPECS:
         records_dir = root / records_rel
@@ -262,6 +417,7 @@ def check_project(
         "root": root.as_posix(),
         "files_checked": len(all_files),
         "links_checked": links_checked,
+        "backtick_paths_checked": backtick_paths_checked,
         "violations": [asdict(v) for v in violations],
     }
     return summary, violations, None
@@ -290,6 +446,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="额外跳过扫描的子目录名（可重复传入）",
     )
     parser.add_argument(
+        "--no-backtick-paths",
+        action="store_true",
+        help="关闭现态文档中反引号仓内文件路径（含 `{a,b}.ext` 花括号展开）存在性校验",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="以机器可读 JSON 格式输出诊断结果",
@@ -310,6 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         root,
         max_entry_lines=args.max_entry_lines,
         skip_dirs=set(args.skip),
+        check_backtick_paths=not args.no_backtick_paths,
     )
 
     if tool_err:
@@ -327,7 +489,8 @@ def main(argv: list[str] | None = None) -> int:
         status = "PASS" if not violations else "FAIL"
         print(
             f"[{status}] {summary['files_checked']} files, "
-            f"{summary['links_checked']} links checked, {len(violations)} violations"
+            f"{summary['links_checked']} links, "
+            f"{summary['backtick_paths_checked']} backtick paths checked, {len(violations)} violations"
         )
 
     return 0 if not violations else 1

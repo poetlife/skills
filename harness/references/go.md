@@ -6,12 +6,12 @@
 
 - **单模块项目**：根目录放 `go.mod`，私有业务放 `internal/`，对外包放 `pkg/`，可执行入口放 `cmd/<app>/`。
 - **多模块大仓（`go.work`）**：根目录只放 `go.work`，业务服务位于 `services/<svc>/` 且各自拥有独立 `go.mod` 与私有 `internal/`；跨服务公共契约放 `api/`、公共库放 `pkg/`、数据模型/迁移放 `db/`、自研检查与研发工具放 `tools/`。
-- **微服务标准四层模型（单向无环）**：`services/* → pkg → api`、`services/* → db`；服务内 `internal/` 仅允许 `ingress → service → repo → entity` 四个一级目录（不平级新开 `domain`/`usecase` 等平行中间层；业务庞大时在 `internal/service/<subdomain>/` 下按限界上下文拆单向无环子包，领域子包之间**零互相 import**，共用逻辑下沉单向共享下层包如 `custody/`、`pbconv/`）：
+- **微服务标准四层模型（单向无环）**：`services/* → pkg → api`、`services/* → db`；服务内 `internal/` 仅允许 `ingress → service → repo → entity` 四个一级目录（不平级新开 `domain`/`usecase` 等平行中间层；业务庞大时在 `internal/service/` 下显式区分**领域子包** `internal/service/<subdomain>/` 与**共享下层原语子包** `internal/service/shared/<pkg>/`——领域子包之间**零互相 import**，`shared/**` 严禁反向依赖领域子包，已建档服务通过 `docs/domain/<svc>.md` + `arch/domain-boundaries` 校验子包 DAG、数据表 MECE 独占与程序化架构图零漂移）：
   - `entity`：纯领域模型、静态策划目录与无副作用计算，禁依赖传输层（pb/HTTP/RPC）与存储驱动；
-  - `service`：核心业务编排与内网 RPC/WS 实现，仅依赖 `repo` 纯接口（禁直连存储驱动、禁直调具体 `repo.New*`，具体实现由 `cmd/server/` 装配注入）；包内文件按领域概念保持约 150–500 行，**不为躲 800 行红线制造 `<80 行` 碎片文件**；下游 RPC/时钟/埋点端口统一收口在 `internal/repo/` 供子包直接复用，**禁止在子包内重复手抄镜像接口、反向回调或 `aliases.go` 透传壳**；
-  - `ingress`：公网 HTTP 接入、鉴权与协议翻译，仅可依赖 `service` 及只读鉴权/配置类 `repo`，禁绕过 `service` 直调业务/写仓储；收紧必选依赖构造契约，消除满屏 `if s.dep == nil` 样板与运行期类型断言；
+  - `service`：核心业务编排与内网 RPC/WS 实现，仅依赖 `repo` 纯接口（禁直连存储驱动、禁直调具体 `repo.New*`，具体实现由 `cmd/server/` 装配注入）；包内文件按领域概念保持约 150–500 行，**不为躲 800 行红线制造 `<80 行` 碎片文件**；下游 RPC/时钟/埋点端口统一收口在 `internal/repo/` 供子包直接复用，**禁止在子包内重复手抄镜像接口、薄转发壳、反向回调或 `aliases.go` 兼容壳**；
+  - `ingress`：公网 HTTP 接入、鉴权与协议翻译，仅可依赖 `service` 及只读鉴权/配置类 `repo`，禁绕过 `service` 直调业务/写仓储；
   - `repo`：底层存储、固定锁序、死锁重试、回执落盘与缓存失效收口，禁反向依赖 `service`/`ingress`。
-  - 编译期 DI（如 Wire）在 `cmd/server/` 一次全量装配，顶层门面可匿名嵌入领域子服务（领域子包仅导出 RPC/HTTP 入口与必要装配钩子，包内辅助一律私有防静默遮蔽）。
+  - **收紧必选依赖与 DI 构造契约**：编译期 DI（如 Wire）在 `cmd/server/` 一次全量装配，顶层门面可匿名嵌入领域子服务（领域子包仅导出 RPC/HTTP 入口与必要装配钩子，包内辅助一律私有防静默遮蔽）；**同步清除 Pre-Wire 遗留的满屏 `if s.dep == nil` / `requireStore()` 等必选依赖判空样板**（仅对明确可选的扩展能力保留判空），且构造器 `New(...)` 发现必选依赖缺失时**返回 wiring `error` 交由 DI 传播，禁止直接 `panic`**。
 - **`service ↔ repo` 事务协同与三类反模式**：业务规则 100% 留在 `service`/`entity`，锁序/死锁重试/回执/diff 落盘 100% 留在 `repo`：
   1. 禁向 `service` 暴露可任意发 SQL 或按任意顺序加锁的泄露式 `func(...Tx)` 事务闭包（`arch/no-repo-tx-callback` / `arch/no-service-tx-callback`）；
   2. 禁为绕开 `Tx` 闭包而造塞满业务回调的大结构体 + 巨型 `switch` 分发器把同一条玩法撕裂在两层之间——默认按子域提供扁平强类型具象方法（轻路径为单条原子 SQL）；仅对确需跨表强一致的末位重路径，推荐采用 **`WithinTx(txCtx)` 轻量事务会话 + 窄关系型 DAO**（不引入 `storeTx` 一级缓存或延迟 `flush()`，通过私有 context key 透传会话与单调锁序守卫；窄 DAO 只操作目标列/表，禁止为改单字段加载整棵聚合子表树；并用 ORM `Before` Callback + 入口检查对嵌套事务、混传外层 `ctx` 逃逸出事务及 `txCtx` 传入未适配方法实现 **0ms 快速失败**）；
@@ -118,13 +118,13 @@ formatters:
 | **分层与 SSOT 入口** | `depguard` + `forbidigo` | `entity` 禁依赖 ORM/pb/RPC 框架、跨服务模型隔离、禁绕开统一启动器/错误包/密码哈希包 | 分层腐化、绕开公共安全与拦截链 |
 | **受控并发与裸构造** | `tools/<proj>check`（AST） | 禁裸 `go`（强制带 recover/trace 封装）、经豁免的常驻裸 `go` 强制顶层 `defer recover()`（`ctx/bare-go-must-recover`）、禁 `&http.Client{}` / `new(http.Client)` 零值构造 | 协程 panic 崩进程、绕开出站监控 |
 | **同包数据流溯源** | `tools/<proj>check`（AST） | 跨服 `New*ClientProxy` 必挂统一 `ClientOptions()`；Redis 键/频道参数必溯源到命名空间构造函数 | 漏出站 Filter、多环境 Redis 串键 |
-| **跨模块架构与死导出** | `tools/<proj>check` | `internal/` 四层目录白名单与单向依赖、禁 `service` 直构具体 `repo.New*`、禁 `ingress` 越层调写 `repo`、禁泄露式 `Tx` 回调、跨服务 RPC 依赖 DAG 白名单、非 `repo` 禁直连存储驱动、全仓不可达导出符号与**死内部接口方法/未读服务字段**清理（`dead/unused-internal-iface-method`、`dead/unread-service-field`）、单文件行数棘轮（新文件 ≤ 800 行） | 平行中间层蔓延、事务闭包泄露与逻辑倒灌、重构后残留僵尸接口与字段、AI 造巨石文件 |
-| **DB 事务与防放大** | `tools/<proj>check` / `storagecheck` | 禁只读默认事务/FOR SHARE、默认禁隐式/跨表事务 + 封装器展开式事务台账、禁事务内 `INSERT IGNORE` 与无序 `map` 写、禁写事务尾部只读与事务前冗余预读、**禁事务闭包内外部 IO**、禁读路径写锁、禁循环内读写/开事务/账本 `Commit`/发 RPC、禁无 `LIMIT` `Find`、禁 `WHERE JSON_EXTRACT`、**GORM 裸字符串查询列名↔SQL DDL 对拍**、定时清理器（Janitor）台账、L2 跨域写调用图台账 | 连接池打满、`1213` 死锁与行锁长尾雪崩、N+1 SQL 放大、删列后裸字符串逃逸编译线上 `1054`、隐式删数据、跨服一致性失控 |
-| **Redis 与缓存安全** | `tools/<proj>check` / `storagecheck` | 禁 `KEYS`/`SMEMBERS`/`HGETALL`/`LRANGE 0 -1`、写必显式 TTL、默认拦截新增重型 Lua 脚本（`redis/no-lua-script`）、多键/Lua 共享 `{hash_tag}` 与 `KEYS[]`、禁循环 `WATCH` 与持 `WATCH` 外部 IO、缓存包必有失效路径且 `domain` 全局防重 | 大 Key 阻塞、僵尸 Key OOM、重型 Lua 单槽热点、跨槽报错、缓存碰撞与写脏读 |
-| **无状态扩展与安全** | `tools/<proj>check` | 无状态服务禁 `Mutex+map`/`sync.Map` 与裸 `Ticker`、监控维度禁高基数键（`openid`/`op_id`/`order_id` 等）、禁无界 `io.ReadAll`、已发布错误码冻结不可变、推送事件名 SSOT 枚举化 | 多副本状态漂移、时序库基数爆炸、大响应体 OOM、客户端协议破坏 |
-| **跨工件契约一致性** | `tools/<proj>check` | proto 声明的 RPC 必有注册与实现（解析失败禁静默跳过）；配置 YAML 下游 callee 与超时预算上下界校验；热更配置字段必有运行期热读路径；禁绕过 `*.gen.json` 手写映射 | 调用落空、配置拼写漂移静默降级、假热更新、静态真源分叉 |
+| **跨模块架构与死代码** | `tools/<proj>check` | `internal/` 四层目录白名单与单向依赖、**声明式 DDD 子域地图与表归属 MECE（`arch/domain-boundaries`）**、禁 `service` 直构具体 `repo.New*`、禁 `ingress` 越层调写 `repo`、禁泄露式 `Tx` 回调、跨服务 RPC 依赖 DAG 白名单、非 `repo` 禁直连存储驱动、全仓死导出与**生产可达性内部死成员清理**（`dead/unused-internal-iface-method`、`dead/unread-service-field`、`dead/unused-internal-service-method` 排除测试孤立调用）、单文件行数棘轮（新文件 ≤ 800 行） | 平行中间层蔓延、横向子域/表耦合腐蚀、事务闭包泄露、重构后测试“养活”僵尸方法与薄壳、AI 造巨石文件 |
+| **DB 事务与防放大** | `tools/<proj>check` / `storagecheck` | 禁只读默认事务/FOR SHARE、默认禁隐式/跨表事务 + 封装器展开式事务台账、禁事务内 `INSERT IGNORE`（含 GORM `clause.Insert{Modifier: "IGNORE"}`）与无序 `map` 写、禁 `OnConflict{DoNothing}` 读 `RowsAffected`（MySQL `clientFoundRows` 陷阱）、禁写事务尾部只读与事务前冗余预读、**禁事务闭包内外部 IO**、禁读路径写锁、禁循环内读写（含 `repo` 手写 `Find/Pluck` 伪分页循环）/开事务/账本 `Commit`/发 RPC、禁无 `LIMIT` `Find`、禁 `WHERE JSON_EXTRACT`、**Outbox 去重键维度守卫**（`db/outbox-dedupe-key-scope`）、**GORM 裸字符串查询列名↔SQL DDL 对拍**、定时清理器与**生命周期清理完备性台账**、L2 跨域写调用图台账 | 连接池打满、`1213` 死锁与行锁长尾雪崩、N+1 放大、跨周期撞键、删列逃逸线上 `1054`、新表漏接清理、跨服一致性失控 |
+| **Redis 与缓存安全** | `tools/<proj>check` / `storagecheck` | 禁 `KEYS`/`SMEMBERS`/`HGETALL`/`LRANGE 0 -1`、写必显式 TTL、默认拦截新增重型 Lua 脚本（`redis/no-lua-script`）、多键/Lua 共享 `{hash_tag}` 与 `KEYS[]`、禁循环 `WATCH` 与持 `WATCH` 外部 IO、**Pub/Sub 通道尺寸下限与禁消费循环同步 IO**（`redis/pubsub-channel-size`、`redis/no-blocking-io-in-pubsub`）、缓存包必有失效路径且 `domain` 全局防重 | 大 Key 阻塞、僵尸 Key OOM、重型 Lua 单槽热点、Pub/Sub 丢包与队头阻塞、缓存碰撞与写脏读 |
+| **无状态扩展与安全** | `tools/<proj>check` | 无状态服务禁 `Mutex+map`/`sync.Map` 与裸 `Ticker`、**单机内存限流/缓存与 `repo` 本地状态显式权衡**（`scale/local-state`）、监控维度禁高基数键（`openid`/`op_id`/`order_id` 等）、禁无界 `io.ReadAll`、已发布错误码冻结不可变、推送事件名与冒烟 HTTP 路由 SSOT 校验 | 多副本配额/状态漂移、时序库基数爆炸、大响应体 OOM、客户端与测试契约漂移 |
+| **跨工件契约一致性** | `tools/<proj>check` | proto 声明的 RPC 必有注册与实现（解析失败禁静默跳过）；配置 YAML 下游 callee 与超时预算上下界校验；热更配置字段必有运行期热读路径；禁绕过 `*.gen.json` 手写映射；枚举语义字段禁裸字符串字面量 | 调用落空、配置拼写漂移静默降级、假热更新、静态真源分叉 |
 | **游戏 DS / 场景桥** | `tools/<proj>check` | 热路径禁导入日志/遥测 SDK 或 stdout、CGO `//export` 禁同步 `Sleep`、DS 禁直连 DB/Redis 驱动、禁 `os.Exit`/`log.Fatal`/`signal.Notify` 或接管宿主信号框架 | 帧率抖动、阻塞 V8/主循环、存储凭据泄漏、绕过优雅排空 |
-| **存储与幂等 DDL** | `tools/<proj>check` / schema 检查 | 禁 `AUTO_INCREMENT`、单列整数 `id` 与分配型序号、禁物理外键、禁两列 key+JSON KV 表；幂等回执表禁裸 `op_id` 单列主键、限列宽、必带清理时间列与前导索引 | 分片/重建不可复现、跨租户串台、回执表无限膨胀 |
+| **存储与幂等 DDL** | `tools/<proj>check` / schema 检查 | 禁 `AUTO_INCREMENT`、单列整数 `id` 与分配型序号、禁物理外键、禁两列 key+JSON KV 表；幂等回执表禁裸 `op_id` 单列主键、**复合业务键与派生标识列宽下限（≥ 128B 防 MySQL `1406`）**、必带清理时间列与前导索引 | 分片/重建不可复现、跨租户串台、派生键超长不可重试失败、回执表无限膨胀 |
 
 > 高性能后台与游戏 DS 的完整规矩体系与 G0→G3 落位清单，分别见 [profile-high-perf-backend.md](profile-high-perf-backend.md) 与 [profile-game-ds.md](profile-game-ds.md)。
 
@@ -132,7 +132,7 @@ formatters:
 
 - **目录与命名**：遵循 Go 默认惯例，`*_test.go` 与被测文件同目录；测试对外契约优先使用外部测试包 `package foo_test`。
 - **依赖替换**：优先使用标准库 `testing` + Table Driven Tests（`t.Run`）；repo 依赖优先用包内 `Memory` 实现或测试内轻量 fake，避免重度 mock 框架。
-- **并发与缓存**：关键并发路径需跑 `go test -race ./...`；集成回归加 `-count=1` 避免命中测试缓存；需要真实外部存储的用例通过环境变量隔离专用测试库，并在文档中注明跳过条件。
+- **并发、时间与缓存**：关键并发路径需跑 `go test -race ./...`；集成回归加 `-count=1` 避免命中测试缓存；**涉及过期/冷却/时间窗口的单测必须注入确定性时钟**，禁止依赖真实墙钟或 `time.Sleep` 制造 flaky 测试；需要真实外部存储的用例通过环境变量隔离专用测试库，并在文档中注明跳过条件。
 - **L1 运行期预算单测（高性能路径）**：高频读写接口通过轻量 GORM/DB callback 统计单次请求 SQL 数并设硬预算上限；游戏 DS 或编码热路径使用 `testing.AllocsPerRun` 锁死分配次数上限，防止性能退化。
 
 ## 统一门禁入口（`Makefile` 与并行 Hooks）

@@ -38,12 +38,13 @@
 | **事务闭包内严禁外部 IO** | 在 DB 事务内调用 Redis、下游 RPC 或出站 HTTP，一旦下游抖动将迅速打满连接池并引发级联死锁 | **G1**：`db/no-external-io-in-tx`（覆盖闭包及同包可达辅助函数） |
 | **读路径零写锁** | 只读查询接口禁止同步触发写补偿或写事务，防止高并发读刷新争用同一行写锁并引发唯一键冲突 | **G1**：`db/no-write-in-read-op` |
 
-**`READ COMMITTED` 下防 InnoDB `1213` 死锁四层守卫**：
+**`READ COMMITTED` 下防 InnoDB `1213` 死锁与并发协议五层守卫**：
 
-1. **禁活跃事务内无条件 `INSERT IGNORE`**：对已存在热点行执行 `INSERT IGNORE` 会在 InnoDB 触发 `S→X` 锁升级死锁（**G1**：`db/no-insert-ignore-in-tx`）；缺行初始化改为「`SELECT ... FOR UPDATE` 缺行 → 返回准备重试错误回滚释放全锁 → 事务外无锁补建缺失行 → 重试事务」。
-2. **全局固定锁序 + 禁无序 `map` 写库**：同类多行按主键字典序升序加锁，跨表按运行期单调 `lockRank` 守卫（逆序即刻报错）；禁止在事务写路径遍历无序 `map` 发 SQL（**G1**：`db/no-unsorted-map-write-in-tx`）；全局/周期门禁行普通业务一律 `FOR SHARE`，仅状态机切换使用 `FOR UPDATE`。
-3. **回执表防无效前置锁与误判**：`READ COMMITTED` 对不存在的回执主键做 `SELECT ... FOR UPDATE` 无间隙锁且白增 RTT；应先普通 `SELECT` 快查已提交回执，未命中则执行业务并在尾部 `INSERT` 靠唯一键 `1062` 兜底；撞 `1062` 回查赢家时若赢家回滚致查无此行，应按短暂并发冲突重试而非误报永久幂等冲突，外层统一配 `1213` 指数退避重试。
-4. **回执 TTL 外长周期重放兜底**：短期业务回执按留存期清理后，由永久账本或业务状态机拦截历史重放（命中重放时严禁再次加减余额投影）；多阶段「补建 ↔ 锁序 ↔ 重试 ↔ 双重幂等」协议建议以 TLA+ 正反双验。
+1. **禁活跃事务内无条件 `INSERT IGNORE`（含 ORM 变体）**：对已存在热点行执行 `INSERT IGNORE` 或 ORM 修饰符变体（如 GORM `clause.Insert{Modifier: "IGNORE"}`）会在 InnoDB 触发 `S→X` 锁升级死锁（**G1**：`db/no-insert-ignore-in-tx`）；缺行初始化改为「`SELECT ... FOR UPDATE` 缺行 → 返回准备重试错误回滚释放全锁 → 事务外无锁补建缺失行 → 重试事务」。
+2. **禁 ORM `OnConflict{DoNothing}` 依赖 `RowsAffected` 判重**：MySQL 驱动常见 `clientFoundRows=true` 配置下，ORM（如 GORM `clause.OnConflict{DoNothing: true}`）底层生成的 `ON DUPLICATE KEY UPDATE` 在命中唯一键冲突时仍返回 `RowsAffected == 1`，据此判重会静默失效（**G1**：`db/no-onconflict-do-nothing-rows-affected`）；应改用普通 `Create` + MySQL `1062` 判重或回查主键比较。
+3. **全局固定锁序 + 禁无序 `map` 写库**：同类多行按主键字典序升序加锁，跨表按运行期单调 `lockRank` 守卫（逆序即刻报错）；禁止在事务写路径遍历无序 `map` 发 SQL（**G1**：`db/no-unsorted-map-write-in-tx`）；全局/周期门禁行普通业务一律 `FOR SHARE`，仅状态机切换使用 `FOR UPDATE`。
+4. **回执表防无效前置锁与误判**：`READ COMMITTED` 对不存在的回执主键做 `SELECT ... FOR UPDATE` 无间隙锁且白增 RTT；应先普通 `SELECT` 快查已提交回执，未命中则执行业务并在尾部 `INSERT` 靠唯一键 `1062` 兜底；撞 `1062` 回查赢家时若赢家回滚致查无此行，应按短暂并发冲突重试而非误报永久幂等冲突，外层统一配 `1213` 指数退避重试。
+5. **高危并发原语收口单一公共库 + TLA+ 放毒验证**：短期业务回执按留存期清理后，由永久账本或业务状态机拦截历史重放（命中重放时严禁再次加减余额投影）；多服务共用的事务会话、`op_id` 生命周期与拒绝墓碑协议（如共享 `pkg/txctx` + Dekker 拒绝屏障统一处理提交/取消竞争）应收口为单一公共原语，配齐 **TLA+ 正反放毒模型** 与 **真实 MySQL 集成测试**，压缩 AI 在各服务重复手写复杂并发协议的自由度。
 
 ---
 
@@ -62,7 +63,7 @@
   - 所有写回（`MarkDone` / `MarkRetry` / `MarkDead`）用单条条件更新 `WHERE status = 'PROCESSING' AND lease_token = ? AND lease_until > NOW` 做租约围栏，防止迟到旧副本把已完成的 `DONE` 覆写回 `PENDING`/`DEAD`；
   - 区分瞬时故障（指数退避重试）与不可恢复业务拒绝（标记 `Permanent(err)` 立即熔断为 `DEAD`，防毒丸卡死队列）；
   - 下游以确定性 `dedupe_key` 幂等消费，归档清理对 `DONE` 行采用**软删除**以永久保活唯一键防旧键重入；
-  - **实战加固四件套**：① 同 `dedupe_key` 入队校验载荷哈希一致，冲突直接报错（防撞键静默吞消息）；② `last_error` 按 UTF-8 rune 边界安全截断，防截断多字节字符致 MySQL 写入失败；③ 按 `kind`/批次控速防单一重队列饿死其他队列；④ 暴露死信计数指标接入告警。
+  - **实战加固五件套**：① 同 `dedupe_key` 入队校验载荷哈希一致，冲突直接报错（防撞键静默吞消息）；② **去重键作用域静态守卫**（**G1**：`db/outbox-dedupe-key-scope`，强制 `DedupeKey` 经统一作用域构造器生成并覆盖 Payload 中的租户/周期/用户维度，防跨周期或跨账号撞键）；③ `last_error` 按 UTF-8 rune 边界安全截断，防截断多字节字符致 MySQL 写入失败；④ 按 `kind`/批次控速防单一重队列饿死其他队列；⑤ 暴露死信计数指标接入告警。
 - **L2-B 反向补偿 Saga（受限例外）**：确需“先扣下游 + 失败退回”时，必须配齐四道防线：① 上游触发退费前以原子 `PutIfAbsent` 抢占同一回执键落 `ABORTED` 终态墓碑（撞 `COMMITTED` 绝不退费）；② 异常分支登记轻量在途补偿 Outbox 由巡检自动重试收敛；③ 下游退费核验原扣款已提交（禁盲铸币），且原正向重放前核验永久账本是否已退费；④ 绑定 TLA+ 正反双验模型（**G1**：`debit-refund-requires-tombstone`、`db/l2-orchestration-catalog`）。
 - **L2-C 幂等检查点续跑与毒丸隔离**：长程多阶段批量编排（如周期结算、全区封账、批量清退）严禁单事务全量扫表（极易撞 RPC 超时陷入整事务回滚死循环），必须满足：
   - **有界分页 + `has_more` 续跑**：每步按固定页大小推进并持久化检查点游标，单步严格落在 RPC 超时预算内；
@@ -76,7 +77,7 @@
 
 | 规矩 | 工程原因 | 推荐门禁层级与检查形态 |
 |---|---|---|
-| **服务层禁循环单条读** | 防止编排层在循环（含 `for i := range N` 与经典 `for`）中逐项调 `Get*`/`Load*`；应改用批量 `IN (...)` 查询、缓存或请求内记忆化 | **G1**：`db/no-read-in-loop`（棘轮冻结小集合存量，硬拦新增） |
+| **服务层禁循环单条读与仓储伪分页循环** | 防止编排层在循环（含 `for i := range N` 与经典 `for`）中逐项调 `Get*`/`Load*`，并拦截仓储层手写非 `WHERE ... IN ?` 分片的 `Find`/`Pluck` 循环绕过无界查询检查；应改用 `ScanPages`、批量 `IN (...)` 查询、缓存或请求内记忆化 | **G1**：`db/no-read-in-loop`（棘轮冻结小集合存量，硬拦新增） |
 | **禁循环内逐条开写事务 / 逐笔过账** | 集合遍历内逐条起事务或逐笔调用账本 `Commit` 会成倍放大 `Commit` 刷盘与锁开销；若同时命中多个未建行系统分桶还会触发阶梯回滚重试打爆重试上限——应聚合后单次落库，并在周期开启前预建系统分桶 | **G1**：`db/no-tx-in-loop`（同步覆盖循环内账本 `Commit`） |
 | **仓储层禁循环逐行写** | 禁止在 `for`/`range` 中逐行调 `Exec`/`Create`/`Save`/`Update`；统一块状多行 `INSERT ... ON DUPLICATE KEY UPDATE`（如每批 ≤ 200 行） | **G1**：`db/no-exec-in-loop` |
 | **禁循环串行发跨服 RPC** | 单次业务产出 `1..N` 个下游调用时，下游必须提供批量 RPC，或使用受控并发（带 ctx 派生），严禁串行循环扇出 | **G1**：`rpc/no-call-in-loop` |
@@ -96,7 +97,10 @@
   2. **无跨行查询/对账诉求**：无需 `WHERE` / `JOIN` / `SUM` / 唯一约束；
   3. **与主行强事务绑定**：随主行状态原子读写；
   4. **有界小体量**：元素数量有明确上限（稳定在几 KB 内），严禁塞入无界增长的流水/历史列表。
-- **防静默陷阱**：如 ORM 匿名嵌套缺 `embedded` 标签（`db/gorm-embedded-tag`）、**ORM 裸字符串查询（`.Updates(map)/.Select/.Where/.Pluck/.Order`）列名↔SQL DDL 对拍**（防删列逃逸编译线上报 `1054`）、`ascii_bin` 列缺 ASCII 守卫直接 `LIKE` 报错（`db/ascii-col-like-guard`）、物理删除审计/账本/幂等回执表（`db/no-delete-audit-or-receipt`）、定时清理器（Janitor）集中台账门禁，出现一次即沉淀为 G1 规则。
+- **防静默陷阱与 Schema 完备性守卫**：
+  - **复合业务键与派生标识列宽下限**：`dedupe_key`、`op_id`、`receipt_key`、`order_id` 等易拼接租户/周期/用户/`:step` 的列须满足最小宽度（如 `VARCHAR(>= 128)`，索引列推荐 `191`），防止运行期触发不可重试的 MySQL `1406`（`ER_DATA_TOO_LONG`），由 Schema 门禁 + 存量棘轮白名单强制；
+  - **横向生命周期清理完备性门禁**：Schema 自动发现含周期+用户身份列的全部业务表，强制与声明式清理注册表 1:1 双向对齐（每张表须显式二选一：声明清理策略与零残留校验条件，或填写豁免理由），杜绝新增资产表漏改清档/弃州清理；
+  - 其余静默陷阱——ORM 匿名嵌套缺 `embedded` 标签（`db/gorm-embedded-tag`）、ORM 裸字符串查询（`.Updates(map)/.Select/.Where/.Pluck/.Order`）列名↔SQL DDL 对拍（防删列逃逸编译线上报 `1054`）、`ascii_bin` 列缺 ASCII 守卫直接 `LIKE` 报错（`db/ascii-col-like-guard`）、物理删除审计/账本/幂等回执表（`db/no-delete-audit-or-receipt`）、定时清理器（Janitor）集中台账门禁——出现一次即沉淀为 G1 规则。
 
 ---
 
@@ -112,6 +116,7 @@
 | **在线排他态优先原生命令、默认拦截重型 Lua** | 在线实时路由/席位/交接单优先用 Go 业务逻辑 + 原生 `SET NX` + 单键 `WATCH`，防止把 `cjson` 状态机塞进难测大段 Lua 或因多键强绑单槽 `{hash_tag}` 造成集群热点；确需单键/小范围原子原语经显式举证放行 | **G1**：`redis/no-lua-script`（默认拦、支持举证豁免） |
 | **集群分片与 Lua 安全** | 获准的多键命令/事务/Lua 所有键必须带共享 `{hash_tag}`；Lua 脚本内所有键必须来自 `KEYS[]`，禁动态拼键 | **G1**：`redis/multi-key-hash-tag`、`redis/lua-no-dynamic-key` |
 | **禁循环 `WATCH` 与持 `WATCH` 外部 IO** | 乐观锁前先按快照预过滤，严禁遍历全集合逐个 `WATCH`（O(N) RTT 放大）；`WATCH` 回调内严禁 MySQL/RPC/HTTP 外部 IO | **G1**：`redis/no-watch-in-loop`、`redis/no-external-io-in-watch` |
+| **Pub/Sub 通道尺寸下限与禁消费循环同步 IO** | 默认 100 槽通道满载会静默丢包，须显式传入足够缓冲（如 `WithChannelSize(>= 1024)`）；消费主循环（含同包可达辅助函数）严禁同步执行 DB/Redis/RPC/HTTP IO 或无 `default` 分支的阻塞 channel 发送，防队头阻塞与反压丢包 | **G1**：`redis/pubsub-channel-size`、`redis/no-blocking-io-in-pubsub` |
 
 ### 共享缓存治理原则
 
@@ -124,7 +129,7 @@
 
 ## 6. 无状态横向扩展、安全边界与契约防退化
 
-- **无状态铁律**：无状态微服务 `ingress`/`service` 禁止持有进程内锁保护 `map` 或 `sync.Map` 状态容器（**G1**：`scale/no-inproc-stateful-map`）；禁止在业务服务内起未协调的裸 `Ticker` 后台循环，防多副本扩容后扫描放大，周期任务统一收口到单调度器或分布式租约（**G1**：`scale/no-uncoordinated-ticker`）。
+- **无状态铁律与单机内存态显式权衡**：无状态微服务 `ingress`/`service` 禁止持有进程内锁保护 `map` 或 `sync.Map` 状态容器（**G1**：`scale/no-inproc-stateful-map`）；**生产代码调用单机内存限流（`ratelimit.NewMemory`）、进程内缓存（`cache.NewMemoryStore`）或非内存 `repo` 持有本地 `Mutex+map`/`sync.Map`/`singleflight.Group` 时，必须显式声明多副本权衡理由**（**G1**：`scale/local-state`），防多副本配额放大或状态漂移；禁止在业务服务内起未协调的裸 `Ticker` 后台循环，周期任务统一收口到单调度器或分布式租约（**G1**：`scale/no-uncoordinated-ticker`）。
 - **防监控与内存打爆**：
   - 指标维度严禁放入高基数标识（`openid`/`uid`/`user_id`/`op_id`/`order_id`/`conn_id`/`session_id`/`trace_id`，**G1**：`obs/no-high-cardinality-label`）；高基数信息只进 Trace Span 或结构化日志。
   - 读取外部响应体或请求体严禁无界 `io.ReadAll`，必须包裹 `LimitReader` / `MaxBytesReader`（**G1**：`sec/no-unbounded-readall`）。
@@ -139,13 +144,13 @@
 ## 7. 生产安全底线、平滑发布与零空窗 DDL 纪律
 
 - **生产安全与故障域隔离底线**：
-  - **只读探针与框架 Admin 端口物理隔离**：独立只读 `/healthz` `/readyz` 端口供 K8s 探活；框架自带 Admin 端口（含 `/cmds/config`、`pprof`、动态改日志级别）仅监听 `127.0.0.1` 且不暴露到 K8s `Service`，防集群内读取明文密钥；
+  - **只读探针、watcher 活性与 `after-drain` 优雅停机**：独立只读 `/healthz` `/readyz` 端口供 K8s 探活，并将关键本地配置/订阅 watcher 的活性检查接入 `/readyz`；停机钩子严格遵循 `after-drain` 顺序（先摘流排空在途请求，再关闭后台消费者与存储连接）；框架自带 Admin 端口（含 `/cmds/config`、`pprof`、动态改日志级别）仅监听 `127.0.0.1` 且不暴露到 K8s `Service`，防集群内读取明文密钥；
   - **按故障域隔离，严禁全局探活污染局部降级**：全集群 `Ready()` 或指标探活失败仅摘流 `/readyz`，绝不可回写全局总闸把健康分片/故障域一并拖垮；
   - **高危发奖 RBAC 独立 + 维护门禁覆盖存量会话**：后台发奖/铸币权限必须独立于普通运营发信权限并设单次数量上界；停服维护门禁必须同时拦截已登录的存量会话并放行 `logout`。
 - **平滑发布与零空窗 DDL 纪律**：
   - **业务进程启动绝不自动跑 DDL**：表结构变更统一由独立迁移工具/Job 在发布编排层可控执行（生产默认人工/工单确认，开发测试可按需开启 PreSync 幂等迁移）；迁移器执行前强制校验库内已记录版本名与本地迁移文件名一致，拒绝合并冲突或重编号导致的静默漂移。
   - **向后兼容先迁、破坏性变更后迁**：加表/加列/加索引等向后兼容 DDL 在业务新镜像上线**之前**执行；删表/删列必须在所有旧版本实例下线**之后**执行，避免发版窗口爆发缺表/缺列报错。
-  - **幂等写入降噪**：预期可能并发撞唯一键的幂等注册/写入优先用 `INSERT IGNORE` + `RowsAffected == 0` 回查，避免大量预期内唯一键冲突错误污染 APM Trace 与错误告警。
+  - **幂等写入降噪**：非活跃事务的预期并发撞唯一键注册/写入优先用原生 `INSERT IGNORE` + `RowsAffected == 0` 回查，避免预期内唯一键冲突污染 APM Trace 与错误告警（注意与 §1.2 区分：活跃多语句事务内禁 `INSERT IGNORE`，且 MySQL `clientFoundRows=true` 下禁依赖 ORM `OnConflict{DoNothing}` 的 `RowsAffected`）。
 
 ---
 
@@ -154,6 +159,6 @@
 初始化或改造高性能后台项目时，建议按以下顺序分批落地：
 
 1. **先落 G0 类型**：资金/金额用整数最小单位新类型（禁浮点）、业务时钟与物理墙钟分离类型、ID 与受限流强类型包装。
-2. **立即启用高 ROI 的 G1 静态门禁**：`db/no-external-io-in-tx`、`db/no-readonly-default-tx`、`db/no-insert-ignore-in-tx`、`db/no-unsorted-map-write-in-tx`、`db/no-write-in-read-op`、`db/no-read-in-loop`、`db/no-exec-in-loop`、`redis/no-unbounded-cmd`、`redis/require-ttl`、`redis/no-lua-script`、`scale/no-inproc-stateful-map`、`obs/no-high-cardinality-label`、`maintain/file-line-budget`，并尽早建立封装器展开式事务台账与 `db/l2-orchestration-catalog`。
+2. **立即启用高 ROI 的 G1 静态门禁**：`db/no-external-io-in-tx`、`db/no-readonly-default-tx`、`db/no-insert-ignore-in-tx`、`db/no-onconflict-do-nothing-rows-affected`、`db/no-unsorted-map-write-in-tx`、`db/no-write-in-read-op`、`db/no-read-in-loop`、`db/no-exec-in-loop`、`db/outbox-dedupe-key-scope`、`redis/no-unbounded-cmd`、`redis/require-ttl`、`redis/no-lua-script`、`redis/pubsub-channel-size`、`redis/no-blocking-io-in-pubsub`、`scale/no-inproc-stateful-map`、`scale/local-state`、`obs/no-high-cardinality-label`、`maintain/file-line-budget`，并尽早建立封装器展开式事务台账、复合键列宽下限、生命周期清理完备性校验与 `db/l2-orchestration-catalog`。
 3. **补核心路径 G2 预算单测**：为核心读写接口加单请求 SQL 数/Redis RTT 上限断言、窄锁零子表 SQL 验证与并发 `-race` 测试，关键 L2-B/Outbox/事务边界叠加 TLA+ 放毒回归。
 4. **接入 G3 周期进化**：在 [evolution.md](evolution.md) 的 Trace 巡检中固定追踪「单请求 DB Span > 30」的高放大链路，配合每日 `fix-to-gate` 缺口回顾持续把新坑下沉到 G0/G1。

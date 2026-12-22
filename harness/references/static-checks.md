@@ -13,7 +13,7 @@
 | **1. 格式与基础静态分析** | 语法错误、未处理错误、死代码、格式漂移、公共 API 缺文档 | Go: `gofumpt` + `govet/errcheck/staticcheck/revive`；TS: `tsc --noEmit` + ESLint + Prettier；Python: `ruff` + `mypy/pyright` |
 | **2. 架构与调用边界（Built-in Guard）** | 模块分层纯净度、服务域数据隔离、SSOT 唯一入口不被绕开、禁止裸调用/裸构造黑名单、豁免治理 | Go: `golangci-lint` `depguard` + `forbidigo`（`analyze-types: true`）+ `nolintlint`；TS: ESLint `no-restricted-imports`/`no-restricted-syntax` + `dependency-cruiser`；Python: `import-linter` + `ruff` (`TID`/`BLE`) |
 | **3. 生成物与工具链一致性** | 禁止手改生成物、源码与生成物同步、工具版本一致 | `gen-check` / `wire-check` / `fmt-check`：校验工具版本 → 重新生成 → `git diff --exit-code` |
-| **4. 领域红线统一检查器（AST / Schema）** | 主流 linter 内置无法表达的红线（单包语义扩展、跨模块全局不变量、协议/DDL/配置 Schema 规范） | 仓库内**单一入口**的自研检查器（如 `tools/<proj>check`）+ 共用基建；若需 IDE 实时标红，单包语义规则可按需迁入 linter 插件 |
+| **4. 领域红线统一检查器（AST / Schema）** | 主流 linter 内置无法表达的红线（单包语义扩展、跨模块全局不变量、声明式 DDD 边界/表 MECE 与图块零漂移、横向生命周期完备性、协议/DDL/配置 Schema 规范） | 仓库内**单一入口**的自研检查器（如 `tools/<proj>check`）+ 共用基建；若需 IDE 实时标红，单包语义规则可按需迁入 linter 插件 |
 | **5. 一键聚合门禁入口** | 本地交付与 CI 共用同一裁判，杜绝“漏跑某一项”或漏跑非主语言边界 | 单一命令（如 `make check` / `pnpm check`），固定串联 `fmt-check → gen-check → lint/guardrails → test`（并显式纳管仓库内 Python/JS/边缘脚本等非主语言契约测试） |
 
 ## 2. 规矩到门禁的四级成熟度漏斗（G0 → G3）
@@ -135,13 +135,17 @@
   - 存储与幂等契约（如回执表禁裸 `op_id` 单列主键、列宽上限、留存清理时间列与索引）。
 - **可观测性与错误链红线守护**：[`docs/observability.md`](../templates/observability.md) 中的上下文与错误链约定，尽可能在 L0 拦截（禁新造根 context、禁裸起后台协程、禁无 ctx 构造 HTTP 请求、业务路径禁无 ctx 日志、启用 `errorlint` 拦截丢 `%w` 或用 `==` 比较包装错误导致业务拒绝被吞成 500）。
 - **跨工件配置与跨语言契约漂移拦截**：对照 [`docs/debugging/registry.md`](../templates/debugging-registry.md) 中反复出现的配置/部署/跨仓坑，把“拼错不会报错、只会静默降级或线上才炸”的契约下沉为第三层规则——如服务配置 YAML 下游 callee ↔ 协议生成物真实服务名、**ORM 裸字符串查询列名 ↔ SQL DDL 对拍**、**跨语言/跨仓桥接命令双向对拍**（如 TS `cmd(svc, action)` ↔ Go `switch cmd.Action`）、定时清理器（Janitor）集中台账、部署模板 schema/渲染校验。
-- **重构后僵尸代码与裸错误棘轮**：除全仓死导出外，对服务内部接口新增「仅测试替身实现、生产零调用方法」与「注入后从未读取字段」检查（`dead/unused-internal-iface-method`、`dead/unread-service-field`），并配裸错误透传棘轮（禁无上下文裸返回 `ErrInvalidArgument` 或 `return err`）与常驻裸 `go` 顶层 `recover()` 兜底检查（`ctx/bare-go-must-recover`）。
-- **文档断链与索引一致性守门**：直接复用 harness 内置的零外部依赖脚本 [`../scripts/check_docs.py`](../scripts/check_docs.py)（复制到项目 `scripts/check_docs.py` 并接入 `make lint` / `make check`），运行 `python3 scripts/check_docs.py [--max-entry-lines 200] [--json]`，内置四条硬规则与空扫描保护（`exit 2`）：
-  - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断（大型设计文档库建议进一步在自研检查器中校验反引号内带明确后缀的仓内路径如 `` `services/.../foo.go` ``，防大重构后设计文档路径大面积腐化）；
+- **反结构性 Slop（僵尸代码、伪活方法与防御性废话）**：除全仓死导出外，对服务内部成员新增三类生产可达性检查——仅测试替身实现的接口方法（`dead/unused-internal-iface-method`）、注入后从未读取的字段（`dead/unread-service-field`），以及**仅被单测孤立调用、生产零引用且未实现契约接口的服务方法**（`dead/unused-internal-service-method`，防止旧测试“养活”废弃方法与历史薄壳）；同步配合裸错误透传棘轮（`obs/no-bare-invalid-argument` / `obs/no-bare-err-passthrough`）、常驻裸 `go` 顶层 `recover()` 检查（`ctx/bare-go-must-recover`），并在重构中系统清理 Pre-Wire 遗留的必选依赖判空样板、薄转发壳与镜像接口（必选依赖校验收口到构造期并返回 wiring `error`，禁 `panic`）。
+- **横向生命周期与契约完备性门禁（Completeness Gate）**：凡属“新增一个 X（表/路由/事件/枚举），就必须决定如何参与 Y（清档清理/权限/审计/冒烟对拍）”的横切不变量，靠人工记忆极易漏改。应通过 **Schema/AST 自动发现全集 ↔ 声明式策略注册表 1:1 双向校验**锁死——每项必须显式二选一（声明接入策略与验证条件，或填写豁免理由），漏登记或已删项残留均阻断（如玩家周期资产表弃州清理清单、冒烟脚本 HTTP 路由与 proto/原生端点 SSOT 对拍、枚举语义字段禁裸字符串字面量）。
+- **声明式 DDD 子域活地图、表归属 MECE 与程序化零漂移架构图**：仅靠纵向分层红线挡不住子域间的横向腐蚀，手绘架构图亦会迅速过时。对已完成 DDD 拆分的服务采用**渐进式 opt-in** 维护一页活地图（如 `docs/domain/<svc>.md`），由集中规则（如 `arch/domain-boundaries`，`NoInlineAllow: true`）守卫五条硬红线：① `service/*` 与 `repo/*` 一级子包目录与文档表 1:1 同步；② `service/*` 跨子包依赖显式 DAG 且 `shared` 严禁反向依赖 `domain`；③ **数据子仓表归属 MECE（单主排他）**，AST 扫描各子仓触碰的表模型，历史未拆完的共享表须显式挂 `(shared-debt)` 透明建账（棘轮只减不增）；④ 缓存域单主唯一；⑤ 架构图块（如 `<!-- domain:diagram:begin/end -->`）由代码、DAG 与表主键 AST **程序化生成**，CI 逐字节比对零漂移，禁止手改。
+- **文档断链、反引号路径展开与契约防腐**：直接复用 harness 内置的零外部依赖脚本 [`../scripts/check_docs.py`](../scripts/check_docs.py)（复制到项目 `scripts/check_docs.py` 并接入 `make lint` / `make check`），运行 `python3 scripts/check_docs.py [--max-entry-lines 200] [--json]`，内置五条硬规则与空扫描保护（`exit 2`）：
+  - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断；
+  - `docs/broken-backtick-path`：扫描现态文档（跳过 `docs/debugging/records/` 与 `docs/evolution/reports/` 历史快照）中反引号引用的具体仓内文件路径，支持单层/多层 `{a,b}.ext` 花括号集合展开逐项验活，防止大重构后设计文档中的简写源码路径静默腐化；
   - `docs/registry-orphan`：校验 `docs/debugging/records/*.md` 与 `docs/debugging/registry.md`、`docs/evolution/reports/*.md` 与 `docs/evolution/registry.md` 双向一致，拦截未登记的孤儿文件；
   - `docs/entry-leaks-record`：拦截 `<AI_ENTRY>.md` 直接链接单篇 record/report（守住“单篇不上主索引”边界）；
   - `docs/entry-bloat`：校验 `<AI_ENTRY>.md` 行数不超过 `--max-entry-lines` 上限（默认 200，`0` 关闭），防止入口路由膨胀为正文大杂烩。
-- **AI 时代防代码熵增**：对新业务源文件设单文件行数上限（如 ≤ 800 行），存量超大文件用精确行数棘轮只减不增（`maintain/file-line-budget`），遏制 AI 持续向巨石文件追加逻辑。
+  - **大型文档库进阶防腐**：在自研 `-docs-check` 中进一步增加**文档契约与源码双向对拍**（最新迁移编号、proto RPC/导出符号/表总数与真实工件一致）及**已 `DROP` DDL 表名残留检测**（排除明确标明“已退役/已下线”的合法说明）。
+- **AI 时代防代码熵增与审查注意力分级（`.reviewignore`）**：对新业务源文件设单文件行数上限（如 ≤ 800 行），存量超大文件用精确行数棘轮只减不增（`maintain/file-line-budget`）；大型多模块仓库推荐维护 `.reviewignore`（`skip` / `skim` / `review` 三级规则），将生成物、锁文件与纯单测替身标为 `skip`（同时对线上真实装配的特定内存实现显式覆写为 `review`），把人类与独立审核模型的注意力聚焦到契约源码（`*.proto` / `docs/design/**` / `<AI_ENTRY>.md`）与真实生产代码。
 - **领域架构画像按需叠加**：高并发微服务/账本后台与游戏有状态 DS 的专项规矩与门禁清单，见 [profile-high-perf-backend.md](profile-high-perf-backend.md) 与 [profile-game-ds.md](profile-game-ds.md)。
 - **对话纠偏与排障分流**：
   - 个案行为错误 → 沉淀为 **L1 单测 / 集成 / 黑盒验证**（见 [evaluation.md](evaluation.md)）；
@@ -158,4 +162,4 @@
 | 单包语义红线 | 二层：统一检查器（**插件备选**） | 禁止裸 `go` 关键字；Redis 键命名空间溯源；禁无界 Redis 命令/零 TTL；禁无界 `io.ReadAll`；禁指标高基数维度 | `//<proj>check:allow <rule-id> <原因>`（需 IDE 提示时再迁入插件） |
 | 性能 / 架构 / DS / 契约 | 三层：统一检查器（永久自研） | 事务禁外部 IO/尾读/循环读写、跨服务依赖 DAG、已发布错误码不可变、单文件行数棘轮、DS 热路径零遥测/零直连存储/禁进程劫持 | 棘轮基线（stale 报错）+ `-docs-check` + 15s 耗时预算元门禁 |
 | 生成物与存储事实同步 | 生成物/Schema 门禁：`gen-check` / `storage-check` | 工具版本校验 + `git diff --exit-code`；禁绕过 `*.gen.json` 手写映射；DDL 范式、逻辑 ER 与缓存 `domain` 防重 | 纳入统一 `make check` |
-| 文档与索引一致性 | 三层：`scripts/check_docs.py`（零依赖 Python，内置于 harness） | `docs/broken-link`、`docs/registry-orphan`、`docs/entry-leaks-record`、`docs/entry-bloat` | 纳入 `make lint` / `make check`，支持 `--json` 与空扫描保护（`exit 2`） |
+| 文档与索引一致性 | 三层：`scripts/check_docs.py`（零依赖 Python，内置于 harness） | `docs/broken-link`、`docs/broken-backtick-path`（含 `{a,b}.ext` 展开）、`docs/registry-orphan`、`docs/entry-leaks-record`、`docs/entry-bloat`；大型仓可叠加契约计数对拍与已删 DDL 表名残留检测 | 纳入 `make lint` / `make check`，支持 `--json` 与空扫描保护（`exit 2`） |
