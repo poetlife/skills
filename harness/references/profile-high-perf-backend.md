@@ -89,7 +89,9 @@
 
 ---
 
-## 3. 单库事务边界、锁区间与 `READ COMMITTED` 工程护栏
+## 3. 单库并发控制、全局锁序与 `READ COMMITTED` 工程护栏
+
+### 3.1 事务边界与锁区间门禁
 
 | 规矩 | 工程原因 | 推荐门禁层级与检查形态 |
 |---|---|---|
@@ -101,11 +103,21 @@
 | **事务闭包内严禁外部 IO** | 在 DB 事务内调 Redis、下游 RPC 或出站 HTTP，一旦下游抖动将迅速打满连接池并引发级联死锁 | **G1**：`db/no-external-io-in-tx`（覆盖闭包及同包可达辅助函数） |
 | **读路径零写锁** | 只读查询禁止同步触发写补偿或写事务，防止高并发读刷新争用同一行写锁并引发唯一键冲突 | **G1**：`db/no-write-in-read-op` |
 
-**`READ COMMITTED` 防 InnoDB `1213` 死锁与驱动陷阱四条硬规矩**：
+### 3.2 全局锁序（2PL 防死锁）与 `READ COMMITTED` 四条硬规矩
 
-1. **禁活跃事务内对共享/热点行无条件 `INSERT IGNORE`（含 ORM 变体）**：在活跃多语句事务内对已存在热点行执行 `INSERT IGNORE` 或 ORM 修饰符变体（如 GORM `clause.Insert{Modifier: "IGNORE"}`）会在 InnoDB 触发 `S→X` 锁升级死锁（**G1**：`db/no-insert-ignore-in-tx`）；缺行初始化改为「`SELECT ... FOR UPDATE` 缺行 → 回滚释放全锁 → 事务外无锁补建 → 重试事务」。
-2. **禁 ORM `OnConflict{DoNothing}` 依赖 `RowsAffected` 判重**：MySQL 驱动常见 `clientFoundRows=true` 配置下，ORM（如 GORM `clause.OnConflict{DoNothing: true}`）生成的 `ON DUPLICATE KEY UPDATE` 命中唯一键冲突时仍返回 `RowsAffected == 1`，据此判重会静默失效（**G1**：`db/no-onconflict-do-nothing-rows-affected`）；改用普通 `Create` + 捕 `1062` 判重或回查主键比较。
-3. **全局固定锁序 + 禁无序 `map` 写库**：同类多行按主键字典序升序加锁，跨表按运行期单调 `lockRank` 守卫（逆序即刻报错）；禁止事务写路径遍历无序 `map` 发 SQL（**G1**：`db/no-unsorted-map-write-in-tx`）；全局/周期门禁行普通业务一律 `FOR SHARE`，仅状态切换使用 `FOR UPDATE`。
+当 §1.1 通过合库/统一账本消灭分布式事务后，高并发写竞争汇聚到单库 **Strict 2PL（两阶段锁）**内；预防 AB-BA 死锁（InnoDB `1213` / PG `40P01`）的根本理论是破坏 Coffman 死锁四条件中的**循环等待（Circular Wait）**——对所有同步加锁资源建立**全局全序（Canonical Lock Order）**（跨库的 XA、同步锁多账户的 TCC `Try` 与 Redis 多键锁缺乏全局等待图检测器，死锁只能硬扛超时雪崩，同样必须按资源 ID 全序申请）。
+
+按架构层次选择对应工具与落位：
+
+- **进程内互斥锁**：直接使用成熟的 `lockdep` 类工具，在测试期动态构图提前捕获潜在死锁环——Linux `lockdep`、Go `go-deadlock`、C++ `absl::Mutex`、Rust `tracing-mutex` / `parking_lot`。
+- **数据库引擎层**：传统 2PL 关系库仅事后被动等待图杀事务回滚；超高并发核心账本可选择确定性并发控制引擎（如 **TigerBeetle** / Calvin 架构）或单实体串行排队的 Virtual Object / Actor 运行时，从结构上消灭 2PL 死锁。
+- **SQL / ORM 应用层（SQL 版 `lockdep`）**：SQL 行锁粒度绑定业务表与主键，通用 ORM 缺乏现成锁序校验库；推荐在事务上下文内置轻量运行期锁序守卫（**`LockGuard[Rank]`**，纯代码且由生产持久化与内存单测共用），强制**跨表秩单调递增**（如 `RankGate < RankAccount < RankAsset < RankLedger`）与**同表多行按主键字典序升序批量加锁**，将死锁隐患前移到单测期 **0ms 快速失败**。
+
+在此基础上，MySQL `READ COMMITTED` 须配合四条防死锁与驱动陷阱硬规矩：
+
+1. **防 `S→X` 锁升级死锁（含 ORM 变体）**：固定锁序挡不住两事务同持 S 锁后就地升级 X 锁——严禁活跃多语句事务内对共享/热点行无条件 `INSERT IGNORE` 或 ORM 修饰符变体（如 GORM `clause.Insert{Modifier: "IGNORE"}`，**G1**：`db/no-insert-ignore-in-tx`）；缺行初始化改为「`SELECT ... FOR UPDATE` 缺行 → 回滚释放全锁 → 事务外无锁补建 → 重试事务」；全局/周期门禁行普通业务一律 `FOR SHARE`，仅状态切换用 `FOR UPDATE`。
+2. **禁写路径遍历无序 `map` 隐式乱序拿锁**：`INSERT`/`UPDATE`/`DELETE` 隐式获取行 X 锁，事务写路径严禁遍历无序 `map` 发 SQL（**G1**：`db/no-unsorted-map-write-in-tx`）。
+3. **禁 ORM `OnConflict{DoNothing}` 依赖 `RowsAffected` 判重**：MySQL 驱动常见 `clientFoundRows=true` 配置下，ORM（如 GORM `clause.OnConflict{DoNothing: true}`）生成的 `ON DUPLICATE KEY UPDATE` 命中唯一键冲突时仍返回 `RowsAffected == 1`，据此判重会静默失效（**G1**：`db/no-onconflict-do-nothing-rows-affected`）；改用普通 `Create` + 捕 `1062` 判重或回查主键比较。
 4. **回执表先无锁快查再尾部 `INSERT` 兜底**：`READ COMMITTED` 对不存在回执主键做 `SELECT ... FOR UPDATE` 无间隙锁且白增 RTT；先普通 `SELECT` 快查已提交回执，未命中则执行业务并在尾部 `INSERT` 靠 `1062` 兜底；撞 `1062` 回查赢家若因赢家回滚致查无此行，按短暂并发冲突重试而非误报永久幂等冲突，外层统一配 `1213` 指数退避重试。
 
 ---
