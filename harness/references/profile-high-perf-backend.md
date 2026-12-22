@@ -132,14 +132,15 @@
 | **禁循环内逐条开写事务 / 逐笔过账** | 遍历内逐条起事务或逐笔调账本 `Commit` 会成倍放大刷盘与行锁竞争，应聚合后单次落库（周期初始化账户/分桶提前预建） | **G1**：`db/no-tx-in-loop`（覆盖循环内账本 `Commit`） |
 | **仓储层禁循环逐行写** | 禁止循环逐行 `Exec`/`Create`/`Save`/`Update`；统一块状多行 `INSERT ... ON DUPLICATE KEY UPDATE`（如每批 ≤ 200 行） | **G1**：`db/no-exec-in-loop` |
 | **禁循环串行发跨服 RPC** | 单次产出 `1..N` 个下游调用时须提供批量 RPC 或受控并发（带 `ctx` 派生），严禁串行扇出 | **G1**：`rpc/no-call-in-loop` |
-| **列表查询必带 `LIMIT` 上界与通用键集翻页** | 防止无上界 `Where(...).Find(...)` 演变为慢查询与 OOM；键集翻页收口到通用 `ScanPages`（每页独立 `Session` 防游标污染，示例见 [`../examples/go-gorm-patterns/`](../examples/go-gorm-patterns/)） | **G1**：`db/no-unbounded-find`（棘轮基线） |
-| **聚合仓储「写必 diff + 读分全量与窄读」** | 落库前对比读前快照，未变更子表不发 SQL；仅读少量标量路径提供窄读接口，严禁拉整棵子表树 | **G2**：高频链路单测挂 DB callback 统计单请求 SQL 数并设硬预算（如 `<= 15`） |
+| **列表查询必带 `LIMIT` 上界与分页/全量类型分轨** | 防止无上界 `Where(...).Find(...)` 引发慢查询与 OOM；按 Parse, Don't Validate 区分交互式真分页 `Page[T]{Items, HasMore}` 与全量键集扫描 `ScanPages`（每页独立 `Session` 防游标污染，示例见 [`../examples/go-gorm-patterns/`](../examples/go-gorm-patterns/)）——严禁对结算/聚合/清理用单次 `.Limit(N)` 充数造成伪全集静默截断，跨租户/跨实体批量拉取禁共用单一总 `LIMIT` 导致大户饿死后序实体 | **G0**：`Page[T]` vs `ScanPages` 分轨 + **G1**：`db/no-unbounded-find`（棘轮基线） |
+| **聚合仓储「写必 diff + 读分全量与窄读」** | 落库前对比读前快照，未变更子表不发 SQL；按写频与所有权提供窄读与局部更新接口，严禁拉整棵子表树或整树覆写 | **G2**：高频链路单测挂 DB callback 统计单请求 SQL 数并设硬预算（如 `<= 15`） |
 
-### 4.2 关系存储范式、软删除与 Schema 防静默陷阱
+### 4.2 聚合最小不变式边界、关系存储范式与 Schema 防静默陷阱
 
+- **DDD 聚合最小强不变式边界与数据代数对齐**：聚合根只收纳**必须在单事务内维持强不变式**的最小子集（高频热子表、独立演进状态或大集合拆出独立聚合与独立缓存域，降低锁冲突与读写放大）；写入必须匹配数据代数——**标量字段可覆写，集合/关系/只追加子表只能按增量做单调增删（`INSERT` / 差量 `DELETE`），严禁随主聚合做“先全删再重插”整块覆写**（并发读改写下会静默吞掉另一协程刚写入的成员）。
 - **禁止自增代理主键与分配型序号**：行身份使用可读复合业务键或应用侧有序唯一键（如 UUIDv7）；禁止 `MAX(seq)+1` 或应用侧计数器发号，序号仅表达聚合/事务内下标。
 - **禁止物理外键与两列 KV 文档表**：引用一致性在同库事务内由仓储层显式校验，逻辑归属通过独立 ER 清单文件声明并由 Schema 检查器校验。
-- **默认软删除，不硬删除**：业务实体、事件流水与通用 `<svc>_outbox` 默认用 `deleted_at DATETIME(6) NULL` 或状态机终态软归档（保留审计链并永久保活唯一键防旧键穿透重入）。受控物理清理仅限：短期幂等回执 TTL 批删、已归档历史周期临时表批删、聚合子表差量同步及 DBA 离线分区下线。
+- **默认软删除 + 受限作用域，不硬删除**：业务实体、事件流水与通用 `<svc>_outbox` 默认用 `deleted_at DATETIME(6) NULL` 或状态机终态软归档（保留审计链并永久保活唯一键防旧键穿透重入）；软删表的常规读、`COUNT` 与配额校验须经受限作用域（**G0** `ActiveScope`）默认注入 `deleted_at IS NULL`，杜绝手工漏写条件导致已删数据污染统计或占满配额。受控物理清理仅限：短期幂等回执 TTL 批删、已归档历史周期临时表批删、聚合子表差量同步及 DBA 离线分区下线。
 - **禁止 `WHERE JSON_EXTRACT / ->>` 全表扫描**（**G1**：`db/no-json-extract-where`），**附属 JSON 列四项准入边界**须同时满足：① 主表已有业务主键与可查询核心列；② 无跨行 `WHERE`/`JOIN`/`SUM`/唯一约束诉求；③ 与主行强事务原子绑定；④ 有界小体量（稳定在几 KB 内），严禁塞入无界增长流水。
 - **Schema 完备性与静默陷阱守卫**：
   - **复合键与派生标识列宽下限**：`dedupe_key`、`op_id`、`receipt_key`、`order_id` 等易拼接维度的列须满足最小宽度（`VARCHAR(>= 128)`，索引列推荐 `191`），防运行期不可重试 MySQL `1406`（`ER_DATA_TOO_LONG`）；
@@ -179,7 +180,8 @@
 - **生产安全底线与故障域隔离**：
   - 独立只读 `/healthz` `/readyz` 端口并将关键配置/订阅 watcher 活性接入 `/readyz`；停机严格执行 `after-drain`（先摘流排空在途请求，再关后台消费者与存储连接）；运维/Admin 端口（配置查看、`pprof`、动态日志级别等）仅监听 `127.0.0.1` 且不暴露到 K8s `Service`；
   - **按故障域隔离**：集群级探活或指标异常仅摘流 `/readyz`，绝不回写全局总闸拖垮健康分片；
-  - **高危资产操作独立 RBAC + 维护门禁覆盖存量会话**：后台高危资产发放/调账权限独立于普通运营操作并设单次数量上界；停服维护门禁同时拦截存量活跃会话并放行 `logout`。
+  - **高危资产操作独立 RBAC + 维护门禁覆盖存量会话**：后台高危资产发放/调账权限独立于普通运营操作并设单次数量上界；停服维护门禁同时拦截存量活跃会话并放行 `logout`；
+  - **凭证类型隔离与出站重定向收口**：敏感令牌/密钥在类型层封装为不可打印 `Secret`（禁进日志与普通序列化）；携带认证头或内网凭证的出站 HTTP Client 默认禁用自动重定向（或重定向策略显式剥离 `Authorization`/`Cookie` 等敏感头），防 30x 跳转到非信任域泄漏凭证。
 - **平滑发布与零空窗 DDL 纪律**：
   - **业务进程启动绝不自动跑 DDL**：结构变更由独立迁移工具/Job 在发布编排层可控执行，执行前校验库内记录版本名与本地迁移文件名一致防合并漂移；
   - **向后兼容先迁、破坏性变更后迁**：加表/加列/加索引在业务新镜像上线**之前**执行；删表/删列在所有旧版本实例下线**之后**执行；
@@ -192,7 +194,7 @@
 初始化或改造高性能后台项目时，建议按以下顺序分批落地：
 
 1. **先定数据归属与一致性模式（§1–§2）**：强耦合资金、库存与排他资产优先同库或单一复式账本用本地 ACID 消灭分布式事务；确需跨域时按 §2.2 优先选用二阶段消息/Outbox/CDC 与成熟编排/单表子事务屏障，避免从零手搓分布式事务内核。
-2. **落 G0 强类型**：资金/金额用整数最小单位新类型（禁浮点）、业务时钟与物理墙钟分离类型、ID 与受限流强类型包装。
+2. **落 G0 强类型与受限边界**：资金/金额用整数最小单位新类型（禁浮点）、业务时钟与物理墙钟分离、强类型 ID 与受限流、真分页 `Page[T]` 与全量 `ScanPages` 分轨、软删 `ActiveScope`、封闭枚举及不可打印 `Secret`。
 3. **启用高 ROI 的 G1 静态门禁**：`db/no-external-io-in-tx`、`db/no-readonly-default-tx`、`db/no-insert-ignore-in-tx`、`db/no-onconflict-do-nothing-rows-affected`、`db/no-unsorted-map-write-in-tx`、`db/no-write-in-read-op`、`db/no-read-in-loop`、`db/no-exec-in-loop`、`db/outbox-dedupe-key-scope`、`redis/no-unbounded-cmd`、`redis/require-ttl`、`redis/no-lua-script`、`redis/pubsub-channel-size`、`redis/no-blocking-io-in-pubsub`、`scale/no-inproc-stateful-map`、`scale/local-state`、`obs/no-high-cardinality-label`、`maintain/file-line-budget`，并尽早建立封装器展开式事务台账、复合键列宽下限、横向生命周期清理注册表与 `db/distributed-tx-catalog`。
 4. **补核心路径 G2 预算与三层验证**：为核心读写接口加单请求 SQL 数/Redis RTT 上限断言、窄锁零子表验证与并发 `-race` 测试；对高危写协议与跨服写编排落实三层验证（公共内核 TLA+ 脏世界放毒回归 + 真实数据库多连接并发交错测试 + 6 类标准化对抗故障矩阵单测，见 [formal-verification.md](formal-verification.md) 与 [evaluation.md](evaluation.md)）。
 5. **接入 G3 周期进化**：在 [evolution.md](evolution.md) 的 Trace 巡检中固定追踪「单请求 DB Span > 30」的高放大链路，配合每日 `fix-to-gate` 缺口回顾持续把新坑下沉到 G0/G1。
