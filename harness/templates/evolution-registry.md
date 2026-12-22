@@ -12,7 +12,7 @@
 
 | ID | 问题/机会 | 类型 | 状态 | 影响/置信度 | 证据报告 | spec/排障/工作项 | 沉淀的 eval 用例 | 成功指标、验证命令与窗口 | 最近更新 |
 |----|-----------|------|------|-------------|----------|------------------|------------------|--------------------------|----------|
-| | | bug / requirement / skill / observability / no-action | observed | | | | | | |
+| | | bug / requirement / simplify / gate / skill / observability / no-action | observed | | | | | | |
 
 ## 运行游标
 

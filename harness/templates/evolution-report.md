@@ -29,7 +29,7 @@
 
 | ID | 类型 | 事实证据 | 分析/假设 | 影响 | 置信度 |
 |----|------|----------|-----------|------|--------|
-| EVO-<YYYYMMDD>-01 | bug / requirement / skill / observability / no-action | | | | high / medium / low |
+| EVO-<YYYYMMDD>-01 | bug / requirement / simplify / gate / skill / observability / no-action | | | | high / medium / low |
 
 > “事实证据”只写可回溯观察；推断和待验证根因放在“分析/假设”，不得混写。
 
