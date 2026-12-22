@@ -1,4 +1,4 @@
-// Package batch demonstrates L2-C bounded keyset pagination, resumable
+// Package batch demonstrates resumable workflow bounded keyset pagination,
 // checkpoints (has_more), and deterministic poison-pill isolation.
 package batch
 
