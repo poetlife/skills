@@ -13,7 +13,7 @@
 | **1. 格式与基础静态分析** | 语法错误、未处理错误、死代码、格式漂移、公共 API 缺文档 | Go: `gofumpt` + `govet/errcheck/staticcheck/revive`；TS: `tsc --noEmit` + ESLint + Prettier；Python: `ruff` + `mypy/pyright` |
 | **2. 架构与调用边界（Built-in Guard）** | 模块分层纯净度、服务域数据隔离、SSOT 唯一入口不被绕开、禁止裸调用/裸构造黑名单、豁免治理 | Go: `golangci-lint` `depguard` + `forbidigo`（`analyze-types: true`）+ `nolintlint`；TS: ESLint `no-restricted-imports`/`no-restricted-syntax` + `dependency-cruiser`；Python: `import-linter` + `ruff` (`TID`/`BLE`) |
 | **3. 生成物与工具链一致性** | 禁止手改生成物、源码与生成物同步、工具版本一致 | `gen-check` / `wire-check` / `fmt-check`：校验工具版本 → 重新生成 → `git diff --exit-code` |
-| **4. 领域红线统一检查器（AST / Schema）** | 主流 linter 内置无法表达的红线（单包语义扩展、跨模块全局不变量、声明式 DDD 边界/表 MECE 与图块零漂移、横向生命周期完备性、协议/DDL/配置 Schema 规范） | 仓库内**单一入口**的自研检查器（如 `tools/<proj>check`）+ 共用基建；若需 IDE 实时标红，单包语义规则可按需迁入 linter 插件 |
+| **4. 领域红线统一检查器（AST / Schema）** | 主流 linter 内置无法表达的红线（单包语义扩展、跨模块全局不变量、声明式 BC/模块活地图与表归属 MECE、跨 BC 进程内隔离、横向生命周期完备性、协议/DDL/配置 Schema 规范） | 仓库内**单一入口**的自研检查器（如 `tools/<proj>check`）+ 共用基建；若需 IDE 实时标红，单包语义规则可按需迁入 linter 插件 |
 | **5. 一键聚合门禁入口** | 本地交付与 CI 共用同一裁判，杜绝“漏跑某一项”或漏跑非主语言边界 | 单一命令（如 `make check` / `pnpm check`），固定串联 `fmt-check → gen-check → lint/guardrails → test`（并显式纳管仓库内 Python/JS/边缘脚本等非主语言契约测试） |
 
 ## 2. 规矩到门禁的四级成熟度漏斗（G0 → G3）
@@ -120,7 +120,7 @@
 
 > **核心规律**：同一份知识只要存在 ≥ 2 份人工同步副本（协议/代码/配置/文档/测试夹具/跨语言规则），在高频迭代中必然漂移。治理多副本一致性时，按**从强到弱的三级等价机制**优先选用最强一级：
 > 1. **单一真源 + 确定性派生（最强）**：由单一 SSOT 程序化生成所有派生物（代码、静态目录、架构图块），CI 校验重新生成零 diff（本节规则）；
-> 2. **编译器级穷举与完备性双向校验**：无法代码生成时，自动发现全集并与声明式注册表或双端工件做 1:1 双向对拍，迫使新增项显式决策（见 §6 横向完备性门禁、跨语言契约对拍与 DDD 活地图）；
+> 2. **编译器级穷举与完备性双向校验**：无法代码生成时，自动发现全集并与声明式注册表或双端工件做 1:1 双向对拍，迫使新增项显式决策（见 §6 横向完备性门禁、跨语言契约对拍与 BC/模块活地图）；
 > 3. **跨语言差分对拍测试 + 放毒自测（Parity / Differential Testing）**：跨端/跨语言必须并存独立实现（如共享公式或状态机）时，用共享边界用例驱动双端真实实现断言严格等价（见 [evaluation.md](evaluation.md)）。
 
 对第一级机制——凡是仓库中存在代码生成或静态目录真源（Protobuf、OpenAPI/Swagger、DI 容器如 Wire、ORM 模型、前端 API Client、错误码表、配置/玩法目录 `*.gen.json` 等），必须满足：
@@ -142,7 +142,7 @@
 - **跨工件配置与跨语言契约漂移拦截**：对照 [`docs/debugging/registry.md`](../templates/debugging-registry.md) 中反复出现的配置/部署/跨仓坑，把“拼错不会报错、只会静默降级或线上才炸”的契约下沉为第三层规则——如服务配置 YAML 下游 callee ↔ 协议生成物真实服务名、**ORM 裸字符串查询列名 ↔ SQL DDL 对拍**、**跨语言/跨仓桥接命令双向对拍**（如 TS `cmd(svc, action)` ↔ Go `switch cmd.Action`）、定时清理器（Janitor）集中台账、部署模板 schema/渲染校验。
 - **反结构性 Slop（僵尸代码、伪活方法与防御性废话）**：除全仓死导出外，对服务内部成员新增三类生产可达性检查——仅测试替身实现的接口方法（`dead/unused-internal-iface-method`）、注入后从未读取的字段（`dead/unread-service-field`），以及**仅被单测孤立调用、生产零引用且未实现契约接口的服务方法**（`dead/unused-internal-service-method`，防止旧测试“养活”废弃方法与历史薄壳）；同步配合裸错误透传棘轮（`obs/no-bare-invalid-argument` / `obs/no-bare-err-passthrough`）、常驻裸 `go` 顶层 `recover()` 检查（`ctx/bare-go-must-recover`），并在重构中系统清理 Pre-Wire 遗留的必选依赖判空样板、薄转发壳与镜像接口（必选依赖校验收口到构造期并返回 wiring `error`，禁 `panic`）。
 - **横向生命周期与契约完备性门禁（Completeness Gate）**：凡属“新增一个 X（表/路由/事件/枚举），就必须决定如何参与 Y（清档清理/权限/审计/冒烟对拍）”的横切不变量，靠人工记忆极易漏改。应通过 **Schema/AST 自动发现全集 ↔ 声明式策略注册表 1:1 双向校验**锁死——每项必须显式二选一（声明接入策略与验证条件，或填写豁免理由），漏登记或已删项残留均阻断（如周期资产表注销/归档清理清单、冒烟脚本 HTTP 路由与 proto/原生端点 SSOT 对拍、枚举语义字段禁裸字符串字面量）。
-- **声明式 DDD 子域活地图、表归属 MECE 与程序化零漂移架构图**：仅靠纵向分层红线挡不住子域间的横向腐蚀，手绘架构图亦会迅速过时。对已完成 DDD 拆分的服务采用**渐进式 opt-in** 维护一页活地图（如 `docs/domain/<svc>.md`），由集中规则（如 `arch/domain-boundaries`，`NoInlineAllow: true`）守卫五条硬红线：① `service/*` 与 `repo/*` 一级子包目录与文档表 1:1 同步；② `service/*` 跨子包依赖显式 DAG 且 `shared` 严禁反向依赖 `domain`；③ **数据子仓表归属 MECE（单主排他）**，AST 扫描各子仓触碰的表模型，历史未拆完的共享表须显式挂 `(shared-debt)` 透明建账（棘轮只减不增）；④ 缓存域单主唯一；⑤ 架构图块（如 `<!-- domain:diagram:begin/end -->`）由代码、DAG 与表主键 AST **程序化生成**，CI 逐字节比对零漂移，禁止手改。
+- **声明式 BC / 模块活地图、跨 BC 隔离、表归属 MECE 与零伪推导架构视图**：仅靠纵向分层红线挡不住横向腐蚀，手绘架构图亦会迅速过时。对采用 Modular Monolith / 多子包拆分的服务采用**渐进式 opt-in** 维护一页活地图（如 `docs/domain/<svc>.md`），显式区分 **Bounded Context（BC）**、**同 BC 内 Module** 与 **共享原语（Primitive，非 DDD Shared Kernel）**，由集中规则（如 `arch/domain-boundaries`，`NoInlineAllow: true`）守卫五条硬红线：① `service/*` 与 `repo/*` 一级子包目录与文档表 1:1 同步；② `service/*` 跨子包依赖显式 DAG 且 `shared` 严禁反向依赖业务模块；**同进程多 BC 间严禁互访对方 `repo/*` 或共用本地事务**；③ **数据子仓表归属 MECE（单主排他）**，AST 扫描各子仓触碰的表模型，历史未拆完的共享表须显式挂 `(shared-debt)` 透明建账（棘轮只减不增）；④ 缓存域单主唯一；⑤ 架构视图数据块（如独立 `domain-data.js` 或生成标记块）由代码、DAG、全局锁序与表主键 AST **程序化生成**，CI 逐字节比对零漂移，禁止手改。**视图生成严禁启发式伪 DDD 推导**：禁止仅凭物理表排位、表名后缀或同名主键列自动猜测 `«AggregateRoot»` 与聚合父子组合，也不得把所有出站 RPC 机械标为 `ACL`、把所有公共原语标为 `Shared Kernel`；视图只呈现 100% 可证事实（BC/Module 拓扑、真实通信协议、全局锁序 `LockRank` 与一致性分级、表/主键/生命周期/缓存归属与 `shared-debt`），聚合边界与不变式须显式声明或直接提取自锁序与事务台账。
 - **文档断链、反引号路径展开与契约防腐**：直接复用 harness 内置的零外部依赖脚本 [`../scripts/check_docs.py`](../scripts/check_docs.py)（复制到项目 `scripts/check_docs.py` 并接入 `make lint` / `make check`），运行 `python3 scripts/check_docs.py [--max-entry-lines 200] [--json]`，内置五条硬规则与空扫描保护（`exit 2`）：
   - `docs/broken-link`：扫描 `<AI_ENTRY>.md`、`README.md` 与 `docs/**/*.md`（跳过代码块）中的本地相对路径链接，目标不存在即阻断；
   - `docs/broken-backtick-path`：扫描现态文档（跳过 `docs/debugging/records/` 与 `docs/evolution/reports/` 历史快照）中反引号引用的具体仓内文件路径，支持单层/多层 `{a,b}.ext` 花括号集合展开逐项验活，防止大重构后设计文档中的简写源码路径静默腐化；

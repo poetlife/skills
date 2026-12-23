@@ -63,9 +63,9 @@ Triggered by: "记住……", "帮我记录……", `/add-user-memory <content>`
 
 ### `harness`
 
-为项目搭建或修改骨架，并维护设计、需求验证（evaluation，含高危写协议三层验证铁律与跨语言差分对拍测试，按需叠加 TLA+/Z3 形式化验证与脏世界五维建模、内置零依赖对齐/正反双验脚本 `harness/scripts/formal_check.py`）、G0→G3 分级门禁与 L0 静态护栏（含 G0 非法状态不可表达、抗多副本熵增三级等价机制、内置零依赖文档断链/反引号花括号路径展开与索引一致性脚本 `harness/scripts/check_docs.py`、声明式 DDD 活地图与表归属 MECE、横向生命周期完备性门禁、反结构性 slop 检查、并行耗时预算元门禁与 AI 豁免增量审计）、排障（含止补丁/深层归因检查）、可观测性与双轨持续进化（运行期数据 + 四合一 `daily-fix-gate-review`、反补丁结构减法审查与“五大第一性原理支柱”个案升维方法论）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（按 `project-stage` 演进）。
+为项目搭建或修改骨架，并维护设计、需求验证（evaluation，含高危写协议三层验证铁律与跨语言差分对拍测试，按需叠加 TLA+/Z3 形式化验证与脏世界五维建模、内置零依赖对齐/正反双验脚本 `harness/scripts/formal_check.py`）、G0→G3 分级门禁与 L0 静态护栏（含 G0 非法状态不可表达、抗多副本熵增三级等价机制、内置零依赖文档断链/反引号花括号路径展开与索引一致性脚本 `harness/scripts/check_docs.py`、声明式 BC/模块活地图、同进程跨 BC 隔离、表归属 MECE 与零伪推导程序化视图、横向生命周期完备性门禁、反结构性 slop 检查、并行耗时预算元门禁与 AI 豁免增量审计）、排障（含止补丁/深层归因检查）、可观测性与双轨持续进化（运行期数据 + 四合一 `daily-fix-gate-review`、反补丁结构减法审查与“五大第一性原理支柱”个案升维方法论）体系——支持全新项目初始化、已有项目增量补全、老项目存量文档整理（五类归类 + 引用排查）及冷启动 Walk Test 验收。包含贯穿全生命周期的程序化验证工作流（按 `project-stage` 演进）。
 
-支持技术栈：Go、Node.js/TypeScript、Python；支持可叠加领域架构画像：高性能后台（`profile-high-perf-backend.md`，含分布式事务理论、标准模式选型、子事务屏障、Strict 2PL 锁序、DDD 聚合最小强不变式与数据代数对齐）、游戏高性能 DS（`profile-game-ds.md`）（详见 `harness/references/`），并内置可编译 Go 参考工程与工具骨架（`harness/examples/`）。
+支持技术栈：Go、Node.js/TypeScript、Python；支持可叠加领域架构画像：高性能后台（`profile-high-perf-backend.md`，含 Strategic DDD + Modular Monolith / Pragmatic Hexagonal / Transaction Script + Functional Core, Imperative Shell 三正交架构定位、BC 定界四判据、分布式事务理论、标准模式选型、子事务屏障、Strict 2PL 锁序、最小强不变式边界与数据代数对齐）、游戏高性能 DS（`profile-game-ds.md`）（详见 `harness/references/`），并内置可编译 Go 参考工程与工具骨架（`harness/examples/`）。
 
 Triggered by: "初始化项目"、"起一个架子"、"帮我搭个新项目"、"修改项目骨架"、"更新 harness"、"定义验证目标"、"形式化验收"、"搭建 eval"、"进化分析"、"harness"、"scaffold"、"init project"、"补全项目骨架".
 
