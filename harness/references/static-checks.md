@@ -150,7 +150,7 @@
   - `docs/entry-leaks-record`：拦截 `<AI_ENTRY>.md` 直接链接单篇 record/report（守住“单篇不上主索引”边界）；
   - `docs/entry-bloat`：校验 `<AI_ENTRY>.md` 行数不超过 `--max-entry-lines` 上限（默认 200，`0` 关闭），防止入口路由膨胀为正文大杂烩。
   - **大型文档库进阶防腐**：在自研 `-docs-check` 中进一步增加**文档契约与源码双向对拍**（最新迁移编号、proto RPC/导出符号/表总数与真实工件一致）及**已 `DROP` DDL 表名残留检测**（排除明确标明“已退役/已下线”的合法说明）。
-- **AI 时代防代码熵增与审查注意力分级（`.reviewignore`）**：对新业务源文件设单文件行数上限（如 ≤ 800 行），存量超大文件用精确行数棘轮只减不增（`maintain/file-line-budget`）；大型多模块仓库推荐维护 `.reviewignore`（`skip` / `skim` / `review` 三级规则），将生成物、锁文件与纯单测替身标为 `skip`（同时对线上真实装配的特定内存实现显式覆写为 `review`），把人类与独立审核模型的注意力聚焦到契约源码（`*.proto` / `docs/design/**` / `<AI_ENTRY>.md`）与真实生产代码。
+- **AI 时代防代码熵增与审查注意力分级（`.reviewignore`）**：对新业务源文件设单文件行数上限（如 ≤ 800 行），存量超大文件用精确行数棘轮只减不增（`maintain/file-line-budget`）；大型多模块仓库推荐维护 `.reviewignore`（`skip` / `skim` / `review` 三级规则），将生成物、锁文件与纯单测替身标为 `skip`（同时对线上真实装配的特定内存实现显式覆写为 `review`），把人类与独立审核模型的注意力聚焦到契约源码（`*.proto` / `docs/design/**` / `<AI_ENTRY>.md`）与真实生产代码。审查方案、实现、修理与周期窗口的判定口径见 [review.md](review.md)。
 - **领域架构画像按需叠加**：高并发微服务/账本后台与游戏有状态 DS 的专项规矩与门禁清单，见 [profile-high-perf-backend.md](profile-high-perf-backend.md) 与 [profile-game-ds.md](profile-game-ds.md)。
 - **对话纠偏与排障分流**：
   - 个案行为错误 → 沉淀为 **L1 单测 / 集成 / 黑盒验证**（见 [evaluation.md](evaluation.md)）；

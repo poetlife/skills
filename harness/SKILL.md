@@ -1,12 +1,12 @@
 ---
 name: harness
-description: 搭建或补全项目骨架（harness），维护设计、程序化验证（evaluation）、排障、可观测性与持续进化（evolution）闭环。用于初始化/补全项目、修改骨架、定义形式化验证与 eval、排障复盘、基于 telemetry 进化分析或 /harness、scaffold、init project。
+description: 搭建或补全项目骨架（harness），维护设计、审查（review）、程序化验证（evaluation）、排障、可观测性与持续进化（evolution）闭环。用于初始化/补全项目、审查方案/实现/修理、定义验证与 eval、排障复盘、进化分析或 /harness、scaffold、init project。
 allowed-tools: Read, Write, Edit, Bash, Glob
 ---
 
 # Harness — 项目骨架与文档体系管理
 
-你是项目文档与验证体系的统一操作入口。用户触发你后，先**识别用户意图**，再执行对应章节或按需读取 reference。
+先**识别用户意图**，再执行对应章节或按需读取 reference。
 
 ## 意图识别
 
@@ -14,6 +14,7 @@ allowed-tools: Read, Write, Edit, Bash, Glob
 |-----------|---------|
 | 新项目、初始化、scaffold、搭架子、已有项目补全 | → [初始化与补全项目](#初始化与补全项目) |
 | 设计新功能、写 spec、新模块 | → [写设计文档](#写设计文档) |
+| 审查方案、审查实现、审查修理、独立审计、窗口审查 | → [审查（Review）](#审查review) |
 | 定义验证目标、形式化验收、TLA+/Z3 证明、写/改 eval | → [需求验证与评测（Evaluation）](#需求验证与评测evaluation) |
 | 补静态检查、架构护栏、自定义 linter、棘轮基线、生成物校验 | → [静态门禁与架构护栏](#静态门禁与架构护栏) |
 | 开始排查问题、debugging、报错了想查 | → [开始排障](#开始排障) |
@@ -22,7 +23,7 @@ allowed-tools: Read, Write, Edit, Bash, Glob
 | 更新可观测性、日志/测试/验证规范变了 | → [更新文档](#更新文档) |
 | 修改 harness 约定、调整模板或规范 | → [修改骨架约定](#修改骨架约定) |
 
-若意图不明确，直接询问用户想做什么，给出上表中的选项。
+意图不明确时，询问并给出上表选项。
 
 ---
 
@@ -59,26 +60,24 @@ Git 存过程与历史，`docs/` 只存两类文档：
 
 ## 初始化与补全项目
 
-支持全新项目搭建、已有项目增量补全（不覆盖已有文件）及老项目存量文档整理（盘点 → 五类角色归类 → 引用排查 → 迁移表确认），收尾执行冷启动 Walk Test。执行前完整读取 [references/init.md](references/init.md)，按其中的信息收集、目录结构、技术栈规范与模板清单落地。
+支持全新项目搭建、已有项目增量补全（不覆盖已有文件）及老项目存量文档整理，收尾执行冷启动 Walk Test。执行前完整读取 [references/init.md](references/init.md) 落地。
 
 ## 写设计文档
 
-1. 读取项目入口文件的 `project-stage`（见 [项目阶段](#项目阶段)）。`compatible` 下不得写入破坏既有行为与既有验证契约的 spec；`confirm` 下先确认再写；`greenfield` 下可以直接写，仍须在 spec 里写明新行为。入口没有该标志时，先按该节补齐再动笔。
-2. 询问模块名称（若未提供），并确认当前已知的**明确验证目标**（若用户未提供，先对齐可检验目标草案，再动笔写 spec；后续协作中发现的新约束可随时追加）。
+1. 读取入口文件 `project-stage`（见 [项目阶段](#项目阶段)），按该档规则决定能否破坏既有契约；缺失时先补齐再动笔。
+2. 对齐模块名、**复杂度-价值权衡**与已知**验证目标**：写 spec 前或实现中途若遇高复杂度低价值诉求（破架构/SSOT、跨层特判、隐含边界爆炸或实际改动远超预期），先按 [复杂度-价值确认](references/review.md#复杂度-价值确认) 说明代价并给出砍掉/简化/完整选项确认，再落 spec；未提供验证目标时先对齐可检验草案。
 3. 只按**稳定业务域/子系统**建 spec，不为单次评审、修复批次或小补丁单开文件；检查 `docs/design/` 避免重复。
-4. 应用 [templates/design.md](templates/design.md)，将验证目标形式化到「验证目标与形式化契约」节，只写现态契约（不写时点验收快照或批次流水）。
+4. 应用 [templates/design.md](templates/design.md)，将验证目标形式化到「验证目标与形式化契约」节，只写现态契约；被砍掉或降级的高复杂度诉求显式记入「边界与约束」非目标。
 5. 同名模块已存在时，询问就地更新或拆分子模块；涉及行为变更时同步明确需新增或演化的程序化验证项。
+6. 写完或改完 spec 后，按 [审查（Review）](#审查review) 审查方案，通过后再实现。
+
+## 审查（Review）
+
+审查贯穿方案、实现与修理：对照 spec、验证目标与根因，判断方案成立、实现落地与修理治本（验证全绿后仍执行）。高风险或重架构改动叠加独立审计；核心 spec/规范大幅改写后做零上下文场景盲测；周期窗口审查由进化触发。运行前完整读取 [references/review.md](references/review.md)。单次审查与盲测结论不写入 `docs/`。
 
 ## 需求验证与评测（Evaluation）
 
 验证是贯穿项目全生命周期的自动化裁判（单测、集成、黑盒/E2E、评测基准或运行期脚本），核心并发状态机与全输入域不变量可按需叠加 [形式化验证（TLA+/Z3）](references/formal-verification.md)。初始目标与对话纠偏都应程序化沉淀。运行前完整读取 [references/evaluation.md](references/evaluation.md)。
-
-常见入口：
-
-- **新需求 / 需求变更**：对齐验证目标 → 形式化写入 `docs/design/` → 选用合适载体落地/同步演化可执行验证 → 实现至全绿。
-- **对话中纠偏**：用户指出 AI 的错误逻辑或需锁死的约束时，修复并当场沉淀——个案行为缺陷补 L1 验证，共性架构/红线反模式补 L0 静态检查。
-- **代码重构 / 优化（需求不变）**：既有验证为只读回归裁判，全量通过即证明未破坏行为；严禁无依据降标。
-- **补全已有项目验证体系**：扫描既有测试与高风险路径，生成 `docs/evaluation.md` 索引并补齐关键入口。
 
 ## 静态门禁与架构护栏
 
@@ -99,10 +98,11 @@ Git 存过程与历史，`docs/` 只存两类文档：
 3. 以 `<YYYY-MM-DD>-<症状简述>.md` 命名，应用 [templates/debugging-record.md](templates/debugging-record.md) 写简短记录到 `docs/debugging/records/`。
 4. 确认该故障已沉淀为可复跑的回归验证用例（单测、集成或 `evals/`），并将路径记入「预防措施」；暂无法程序化时写明原因。
 5. 在 `docs/debugging/registry.md` 表格中补登一行（保持表格格式，单篇不上主文档索引）。
+6. 回归验证跑通后，按 [审查（Review）](#审查review) 审查修理准确性；未治本则回到止补丁检查。
 
 ## 更新文档
 
-根据用户描述定位到对应文档直接更新。若改动会影响 `docs/design/` 已声明的行为或既有验证契约，先按 [项目阶段](#项目阶段) 处理。常见目标：`docs/observability.md`、`docs/evaluation.md`、`docs/testing.md`、`docs/ssot-registry.md`、`docs/design/<module>.md`。
+按描述定位目标文档就地更新现态（常见：`docs/observability.md`、`docs/evaluation.md`、`docs/testing.md`、`docs/ssot-registry.md`、`docs/design/<module>.md`）。影响已声明行为或验证契约时先按 [项目阶段](#项目阶段) 处理；核心 spec/规范大幅重写后，按 [审查（Review）](#审查review) 做零上下文场景盲测。
 
 ## 运行进化循环
 
